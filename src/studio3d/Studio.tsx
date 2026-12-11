@@ -1,24 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, Home as HomeIcon, Plus, Trash2, Box, Loader2, ExternalLink, ImageDown, Undo2, Redo2, Magnet, RotateCw, RotateCcw, FlipHorizontal2,
-  Eye, EyeOff, Lock, Unlock, Keyboard, PanelLeftClose, PanelLeftOpen, Scan, Focus,
+  Eye, EyeOff, Lock, Unlock, Keyboard, PanelLeftClose, PanelLeftOpen, Scan, Focus, Copy, ChevronUp, ChevronDown, MousePointerClick, Crosshair, PenSquare, Frame,
   AlignStartVertical, AlignCenterVertical, AlignEndVertical, AlignStartHorizontal, AlignCenterHorizontal, AlignEndHorizontal,
 } from 'lucide-react';
 import { useStore, set, get, toast } from '../core/store';
 import { KovaK, BrandIcon } from '../ui/components/Brand';
 import { Seg, ColorInput, Select, Slider, Check, NumberField } from '../ui/components/controls';
-import { GarmentViewer, VIEW_LABELS, LIGHT_LABELS, type ViewPreset, type LightPreset, type PrintInteraction } from './viewer';
+import { GarmentViewer, VIEW_LABELS, LIGHT_LABELS, type ViewPreset, type LightPreset, type PrintInteraction, type FreeInteraction } from './viewer';
 import { listGarments, removeGarment, garmentModel, updateGarmentConfig, addSampleGarment, type GarmentEntry } from './garments';
 import { ImportGarmentDialog } from './ImportGarmentDialog';
 import { ExportRenderDialog } from './ExportRenderDialog';
-import { GARMENT3D_SCHEMA, type Garment3DData, type PrintZoneId, type ZonePrint } from '../core/garment3d';
+import { GARMENT3D_SCHEMA, MAX_FREE_PRINTS, type FreePrint, type Garment3DData, type PrintZoneId, type ZonePrint } from '../core/garment3d';
+import { uid } from '../core/util';
+import * as A from '../core/actions';
 import type { Doc } from '../core/types';
 import { renderArtboard } from '../core/render';
 import { zoneDefs, ZONE_LABELS, type ZoneDef } from './zones';
 import { align, applyPreset, inkBoxCm, inkCenterTo, measures, nudge, presets, setInkWidth, snap, type ArtInfo, type HAlign, type VAlign } from './placement';
 import { UndoStack } from './history';
 import { QUALITY_LABELS, QUALITY_HINTS, isQuality, type QualityMode } from './quality';
-import { inkBox, type PreparedPrint, type PrintResult } from './prints';
+import { inkBox, type PreparedPrint, type PreparedFree, type PrintResult } from './prints';
 import { FABRICS, FINISHES, SWATCHES, defaultFabric, isPreset, isFinish, type FabricSettings, type FabricPreset, type FabricFinish } from './fabric';
 import { fabricOf } from './config';
 import { platform } from '../platform';
@@ -68,9 +70,10 @@ const fabricFromDoc = (g: Garment3DData): FabricSettings => ({
 });
 
 /** Lo que deshace el estudio: tela, color y estampados del documento (la prenda elegida no). */
-type Snap = Pick<Garment3DData, 'color' | 'material' | 'zones'> | null;
-const snapOf = (d?: Doc): Snap => (d?.garment3d ? { color: d.garment3d.color, material: d.garment3d.material, zones: d.garment3d.zones } : null);
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+type Snap = Pick<Garment3DData, 'color' | 'material' | 'zones' | 'prints'> | null;
+const snapOf = (d?: Doc): Snap => (d?.garment3d ? { color: d.garment3d.color, material: d.garment3d.material, zones: d.garment3d.zones, prints: d.garment3d.prints } : null);
+/** las zonas clásicas ya no encierran el estampado: puede salir de su área (se avisa) */
+const clampZone = (v: number) => Math.min(3, Math.max(-2, v));
 type Ink = [number, number, number, number];
 
 /** El arte de una mesa tal como lo mide la colocación: cm a escala 1 y caja con tinta (reflejada si va en espejo). */
@@ -95,7 +98,9 @@ function mirrored(img: HTMLCanvasElement) {
 }
 
 const SHORTCUTS: [string, string][] = [
-  ['Arrastrar sobre la prenda', 'Girar · sobre un estampado: moverlo'],
+  ['Arrastrar sobre la prenda', 'Girar · sobre un estampado: moverlo por toda la prenda'],
+  ['Esquinas · círculo superior', 'Escalar · girar el estampado libre (Mayús: de 15 en 15°)'],
+  ['⌘/Ctrl + D', 'Duplicar el estampado libre'],
   ['Alt + arrastrar estampado', 'Mover sin ajuste magnético'],
   ['Rueda · clic derecho o Mayús + arrastrar', 'Acercar · desplazar'],
   ['Doble clic', 'Encuadrar la prenda'],
@@ -129,8 +134,18 @@ export function Studio() {
   const [exporting, setExporting] = useState(false);
   const [addingSample, setAddingSample] = useState(false);
   const [loadedId, setLoadedId] = useState<string | null>(null);
-  const [results, setResults] = useState<Partial<Record<PrintZoneId, PrintResult>>>({});
-  const [activeZone, setActiveZone] = useState<PrintZoneId | null>('front');
+  const [results, setResults] = useState<Record<string, PrintResult>>({});
+  const [activeZone, setActiveZone] = useState<PrintZoneId | null>(null);
+  // estampados libres: el seleccionado y la mesa que se está colocando con un clic
+  const [selFree, setSelFree] = useState<string | null>(null);
+  const selFreeRef = useRef<string | null>(null);
+  selFreeRef.current = selFree;
+  const [placing, setPlacing] = useState<string | null>(null);
+  const placingRef = useRef<string | null>(null);
+  placingRef.current = placing;
+  const freeDraft = useRef<FreePrint | null>(null);
+  const [newArt, setNewArt] = useState('');
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [flat, setFlatState] = useState(false);
   const [spin, setSpin] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
@@ -169,6 +184,10 @@ export function Studio() {
     v.setInteraction({
       canDrag: z => ix.current.canDrag(z), select: z => ix.current.select(z),
       drag: (z, x, y, s) => ix.current.drag(z, x, y, s), end: z => ix.current.end(z),
+    });
+    v.setFreeInteraction({
+      canEdit: id => fx.current.canEdit(id), select: id => fx.current.select(id), change: (id, p) => fx.current.change(id, p),
+      end: id => fx.current.end(id), place: (a, d) => fx.current.place(a, d),
     });
     viewer.current = v;
     (window as any).__kovaViewer = v; // diagnóstico
@@ -255,6 +274,97 @@ export function Studio() {
     }));
   };
 
+  /** Cambia la lista de estampados libres del documento activo. `key` funde cambios seguidos al deshacer. */
+  const updatePrints = (fn: (list: FreePrint[]) => FreePrint[], key?: string) => {
+    const id = get().activeDocId, g = currentRef.current;
+    if (!id || !g) return;
+    record(id, key);
+    set(s => ({
+      docs: s.docs.map(d => {
+        if (d.id !== id) return d;
+        const g3 = d.garment3d && d.garment3d.model.source === 'asset' && d.garment3d.model.hash === g.modelHash ? d.garment3d : garmentData(g, d);
+        const prints = fn(g3.prints ?? []);
+        const { prints: _old, ...rest } = g3;
+        return { ...d, dirty: true, garment3d: prints.length ? { ...rest, prints } : rest };
+      }),
+    }));
+  };
+  /** Cambia (o quita, con null) un estampado libre. */
+  const updateFree = (fid: string, patch: Partial<FreePrint> | null, key?: string) =>
+    updatePrints(list => (patch === null ? list.filter(p => p.id !== fid) : list.map(p => (p.id === fid ? { ...p, ...patch } : p))), key);
+  const freeOf = (fid: string | null) => (fid ? get().docs.find(x => x.id === get().activeDocId)?.garment3d?.prints?.find(p => p.id === fid) : undefined);
+
+  /** Escala inicial: tamaño real de la mesa, reducido si no cabe en ~30 × 40 cm. */
+  const initialScale = (ab: Doc['state']['artboards'][number]) => {
+    const ink = inksRef.current[ab.id] ?? [0, 0, 1, 1];
+    const w = cmOf(ab.w, ab.dpi) * (ink[2] - ink[0]), h = cmOf(ab.h, ab.dpi) * (ink[3] - ink[1]);
+    return +Math.min(1, 30 / Math.max(0.1, w), 40 / Math.max(0.1, h)).toFixed(4);
+  };
+  /** Añade el arte de una mesa como estampado libre en un punto de la prenda. */
+  const addFree = (abId: string, anchor: [number, number, number], dir: [number, number, number]) => {
+    const d = get().docs.find(x => x.id === get().activeDocId);
+    const ab = d?.state.artboards.find(a => a.id === abId);
+    if (!ab) return;
+    if ((d?.garment3d?.prints?.length ?? 0) >= MAX_FREE_PRINTS) { toast(`Como máximo ${MAX_FREE_PRINTS} estampados por prenda.`, 'warn'); return; }
+    const fp: FreePrint = { id: uid('fp'), artboardId: ab.id, anchor, dir, scale: initialScale(ab), rotation: 0 };
+    updatePrints(list => [...list, fp]);
+    setSelFree(fp.id);
+    setActiveZone(null);
+  };
+  const duplicateFree = (fid: string) => {
+    const p = freeOf(fid);
+    if (!p) return;
+    const copy: FreePrint = { ...p, id: uid('fp'), locked: undefined };
+    updatePrints(list => { const i = list.findIndex(x => x.id === fid); const n = [...list]; n.splice(i + 1, 0, copy); return n; });
+    setSelFree(copy.id);
+    toast('Estampado duplicado: arrástralo a su sitio.', 'ok');
+  };
+  const moveFree = (fid: string, delta: -1 | 1) => updatePrints(list => {
+    const i = list.findIndex(x => x.id === fid), j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return list;
+    const n = [...list]; [n[i], n[j]] = [n[j], n[i]]; return n;
+  });
+  const flagFree = (fid: string, flag: 'hidden' | 'locked' | 'flipX') => { const p = freeOf(fid); if (p) updateFree(fid, { [flag]: p[flag] ? undefined : true }); };
+  const nudgeFree = (fid: string, dx: number, dy: number) => {
+    const p = freeOf(fid), v = viewer.current;
+    if (!p || !v) return;
+    if (p.locked) { toast('El estampado está bloqueado (L para desbloquear).', 'warn'); return; }
+    const anchor = v.nudgeFree(p, dx, dy);
+    if (anchor) updateFree(fid, { anchor }, 'nudge:' + fid);
+  };
+
+  // manejadores de los estampados libres en el visor
+  const fx = useRef<FreeInteraction>({ canEdit: () => false, select: () => {}, change: () => {}, end: () => {}, place: () => {} });
+  fx.current = {
+    canEdit: fid => { const p = freeOf(fid); return !!p && !p.locked; },
+    select: fid => {
+      setSelFree(fid);
+      if (fid) { setActiveZone(null); document.getElementById('free-row-' + fid)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    },
+    change: (fid, patch) => {
+      const base = freeDraft.current?.id === fid ? freeDraft.current : freeOf(fid);
+      if (!base) return;
+      const next = { ...base, ...patch };
+      freeDraft.current = next;
+      viewer.current?.previewFree(next);
+    },
+    end: fid => {
+      const d = freeDraft.current;
+      freeDraft.current = null;
+      if (!d || d.id !== fid) return;
+      updateFree(fid, { anchor: d.anchor, dir: d.dir, scale: d.scale, rotation: d.rotation }, 'drag:' + fid);
+      const id = get().activeDocId;
+      if (id) stackFor(id).seal();
+    },
+    place: (anchor, dir) => {
+      const abId = placingRef.current;
+      setPlacing(null);
+      if (abId) addFree(abId, anchor, dir);
+    },
+  };
+  useEffect(() => { viewer.current?.setPlacing(!!placing); }, [placing]);
+  useEffect(() => { viewer.current?.setSelectedFree(loadedId ? selFree : null); }, [selFree, loadedId]);
+
   // tela visible: la del documento, la elegida sin documento o la habitual de la prenda
   const fabric: FabricSettings | null = doc?.garment3d ? fabricFromDoc(doc.garment3d) : localFabric ?? (current ? defaultFabric(fabricOf(current.config)) : null);
   const fabricKey = fabric ? JSON.stringify(fabric) : '';
@@ -289,15 +399,33 @@ export function Studio() {
 
   // estampados: arte de las mesas de trabajo → zonas de la prenda
   const zones = doc?.garment3d?.zones;
+  const freePrints = doc?.garment3d?.prints;
   useEffect(() => {
     const v = viewer.current;
     if (!v || !current || loadedId !== current.id) return;
     let alive = true;
     const t = setTimeout(async () => {
-      const list: PreparedPrint[] = [], empty: PrintResult[] = [];
+      const list: PreparedPrint[] = [], freeList: PreparedFree[] = [], empty: PrintResult[] = [];
       try {
-        if (doc && zones) {
+        if (doc) {
           if (artCache.current.state !== doc.state) artCache.current = { state: doc.state, map: new Map() };
+          const artOf = (ab: Doc['state']['artboards'][number]) => {
+            let art = artCache.current.map.get(ab.id);
+            if (!art) { art = renderArt(doc.state, ab); artCache.current.map.set(ab.id, art); }
+            return art;
+          };
+          for (const fp of freePrints ?? []) {
+            const ab = fp.artboardId ? doc.state.artboards.find(a => a.id === fp.artboardId) : undefined;
+            if (!ab) { empty.push({ zone: fp.id as PrintZoneId, mode: 'none', reason: 'La mesa de trabajo ya no existe.', overflow: false }); continue; }
+            const { image, ink } = await artOf(ab);
+            if (ink && inksRef.current[ab.id]?.join() !== ink.join()) setInks(prev => ({ ...prev, [ab.id]: ink }));
+            if (!ink) { empty.push({ zone: fp.id as PrintZoneId, mode: 'none', reason: 'La mesa de trabajo está vacía.', overflow: false }); continue; }
+            if (fp.hidden) { empty.push({ zone: fp.id as PrintZoneId, mode: 'none', reason: 'Oculto: no se ve en el visor ni en los renders.', overflow: false }); continue; }
+            const info = artInfo(ab, ink, fp.flipX);
+            freeList.push({ print: fp, image: fp.flipX ? mirrored(image) : image, ink: info.ink, sizeM: [(ab.w / ab.dpi) * IN_PER_M, (ab.h / ab.dpi) * IN_PER_M] });
+          }
+        }
+        if (doc && zones) {
           for (const def of zoneDefs(current.config)) {
             const p = zones[def.id];
             const ab = p?.artboardId ? doc.state.artboards.find(a => a.id === p.artboardId) : undefined;
@@ -305,6 +433,7 @@ export function Studio() {
             let art = artCache.current.map.get(ab.id);
             if (!art) { art = renderArt(doc.state, ab); artCache.current.map.set(ab.id, art); }
             const { image, ink } = await art;
+
             if (ink && inksRef.current[ab.id]?.join() !== ink.join()) setInks(prev => ({ ...prev, [ab.id]: ink }));
             if (!ink) { empty.push({ zone: def.id, mode: 'none', reason: 'La mesa de trabajo está vacía.', overflow: false }); continue; }
             if (p.hidden) { empty.push({ zone: def.id, mode: 'none', reason: 'Oculto: no se ve en el visor ni en los renders.', overflow: false }); continue; }
@@ -313,12 +442,14 @@ export function Studio() {
           }
         }
         if (!alive) return;
-        const r = [...v.setPrints(list), ...empty];
+        // si se está arrastrando, el borrador manda (no se pisa lo que el usuario está moviendo)
+        const draft = freeDraft.current;
+        const r = [...v.setPrints(list, draft ? freeList.map(f => (f.print.id === draft.id ? { ...f, print: draft } : f)) : freeList), ...empty];
         setResults(Object.fromEntries(r.map(x => [x.zone, x])));
       } catch (e: any) { if (alive) toast('No se pudo aplicar el estampado: ' + (e?.message || e), 'error'); }
     }, 60);
     return () => { alive = false; clearTimeout(t); };
-  }, [doc?.state, zones, current?.id, loadedId]);
+  }, [doc?.state, zones, freePrints, current?.id, loadedId]);
 
   const remove = async (g: GarmentEntry) => {
     if (!(await platform.confirm(`¿Quitar «${g.config.name}» de la biblioteca? Los proyectos que la usan la conservan dentro del .kova.`, { okLabel: 'Quitar' }))) return;
@@ -371,7 +502,7 @@ export function Studio() {
     drag: (z, x, y, snapOn) => {
       const c = zoneCtx(z), v = viewer.current;
       if (!c || !v) return;
-      let next = { ...c.p, x: clamp01(x), y: clamp01(y) };
+      let next = { ...c.p, x: clampZone(x), y: clampZone(y) };
       if (snapOn && prefsRef.current.snap) {
         const r = snap(c.def, next, c.art);
         next = { ...next, x: r.x, y: r.y };
@@ -406,6 +537,7 @@ export function Studio() {
     const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase(), v = viewer.current;
     if (mod && k === 'z') { e.preventDefault(); stepHistory(e.shiftKey ? 'redo' : 'undo'); return; }
     if (mod && k === 'y') { e.preventDefault(); stepHistory('redo'); return; }
+    if (mod && k === 'd' && selFreeRef.current) { e.preventDefault(); duplicateFree(selFreeRef.current); return; }
     if (mod || e.altKey) return;
     const views: ViewPreset[] = ['front', 'back', 'left', 'right', 'threeQuarter'];
     if (/^[1-5]$/.test(e.key)) { v?.setView(views[+e.key - 1]); return; }
@@ -414,7 +546,20 @@ export function Studio() {
     if (k === 'r') { setSpinning(!spin); return; }
     if (k === 'm') { setPrefs({ snap: !prefsRef.current.snap }); toast(prefsRef.current.snap ? 'Ajuste magnético desactivado' : 'Ajuste magnético activado', 'ok'); return; }
     if (e.key === '?') { setShowKeys(x => !x); return; }
-    if (e.key === 'Escape') { if (showKeys) setShowKeys(false); else setActiveZone(null); return; }
+    if (e.key === 'Escape') { if (placingRef.current) setPlacing(null); else if (showKeys) setShowKeys(false); else { setActiveZone(null); setSelFree(null); } return; }
+    const fid = selFreeRef.current;
+    if (fid && freeOf(fid)) {
+      if (e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const d = e.shiftKey ? 5 : 0.5;
+        nudgeFree(fid, e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0);
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); updateFree(fid, null); setSelFree(null); toast('Estampado quitado (⌘/Ctrl+Z para deshacer)', 'ok'); return; }
+      if (k === 'h') { flagFree(fid, 'hidden'); return; }
+      if (k === 'l') { flagFree(fid, 'locked'); return; }
+      return;
+    }
     const z = activeZone;
     if (!z || !zoneCtx(z)) return;
     if (e.key.startsWith('Arrow')) {
@@ -432,6 +577,16 @@ export function Studio() {
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, []);
+
+  /** Duplica una mesa de trabajo con todo su arte (capas copiadas y desplazadas a la nueva mesa). */
+  const duplicateArtboard = (abId: string) => {
+    const d = get().docs.find(x => x.id === get().activeDocId);
+    const ab = d?.state.artboards.find(a => a.id === abId);
+    if (!d || !ab) return;
+    A.setActiveArtboard(ab.id);
+    const nab = A.duplicateArtboardWithContent(ab.id);
+    if (nab) toast(`«${nab.name}» duplicada con su arte.`, 'ok');
+  };
 
   const hist = doc ? history.current.get(doc.id) : undefined;
   const lic = current?.license ?? current?.config.license;
@@ -501,6 +656,7 @@ export function Studio() {
               <button className={'icon-btn sm' + (showKeys ? ' active' : '')} title="Atajos de teclado (?)" aria-label="Atajos de teclado" aria-pressed={showKeys} onClick={() => setShowKeys(!showKeys)}><Keyboard size={14} /></button>
             </div>
           )}
+          {placing && <div className="studio-hint card" role="status">Haz clic sobre la prenda donde quieras el estampado · Esc cancela</div>}
           {showKeys && (
             <div className="studio-keys card" role="dialog" aria-label="Atajos del Estudio 3D">
               <div className="row"><b className="small grow">Atajos del Estudio 3D</b><button className="icon-btn sm" aria-label="Cerrar" onClick={() => setShowKeys(false)}>×</button></div>
@@ -558,8 +714,107 @@ export function Studio() {
                 <Slider label="Rugosidad" value={Math.round(fabric.roughness * 100)} min={20} max={100} suffix="%" hint="Más alta = más mate" onChange={v => updateFabric({ roughness: v / 100 })} />
                 <Slider label="Relieve del tejido" value={Math.round(fabric.normalScale * 100)} min={0} max={200} suffix="%" hint="Intensidad del punto, la felpa o la malla" onChange={v => updateFabric({ normalScale: v / 100 })} />
               </>}
-              <div className="section-title">Estampados</div>
-              {!doc ? <div className="tiny muted">Abre o crea un documento en el editor 2D: sus mesas de trabajo se estampan en la prenda.</div>
+              <div className="section-title">Estampados libres</div>
+              {!doc ? <div className="tiny muted">Abre o crea un documento en el editor 2D: sus mesas de trabajo se estampan en la prenda.</div> : <>
+                <div className="tiny muted">Cualquier mesa de trabajo, en cualquier parte de la prenda: pecho, espalda, mangas, hombros o costados. Arrastra para moverlo por la tela; esquinas para escalar, círculo para girar.</div>
+                <div className="row">
+                  <Select value={newArt && doc.state.artboards.some(a => a.id === newArt) ? newArt : doc.state.artboards[0]?.id ?? ''} onChange={setNewArt} title="Mesa de trabajo que se va a estampar"
+                    options={doc.state.artboards.map(a => ({ value: a.id, label: a.name }))} />
+                </div>
+                <div className="row">
+                  <button className={'btn sm grow' + (placing ? ' primary' : '')} disabled={!loadedId} title="Haz clic sobre la prenda donde quieras el estampado (Esc cancela)"
+                    onClick={() => setPlacing(placing ? null : (newArt && doc.state.artboards.some(a => a.id === newArt) ? newArt : doc.state.artboards[0]?.id) ?? null)}>
+                    <MousePointerClick size={12} />{placing ? 'Haz clic en la prenda…' : 'Colocar con un clic'}</button>
+                  <button className="btn sm" disabled={!loadedId} title="Añadirlo en el centro de lo que se ve ahora"
+                    onClick={() => {
+                      const abId = (newArt && doc.state.artboards.some(a => a.id === newArt) ? newArt : doc.state.artboards[0]?.id);
+                      const h = viewer.current?.centerHit();
+                      if (!abId) return;
+                      if (!h) { toast('Encuadra la prenda en el centro del visor (F) y vuelve a intentarlo.', 'warn'); return; }
+                      addFree(abId, h.anchor, h.dir);
+                    }}><Crosshair size={12} />En el centro</button>
+                </div>
+                {(freePrints ?? []).length === 0 ? <div className="tiny muted">Aún no hay estampados libres.</div> : (
+                  <div className="col free-list" style={{ gap: 4 }}>
+                    {[...(freePrints ?? [])].reverse().map((fp, ri, arr) => {
+                      const ab = fp.artboardId ? doc.state.artboards.find(a => a.id === fp.artboardId) : undefined;
+                      const r = results[fp.id], on = selFree === fp.id;
+                      const ink = ab ? artInfo(ab, inks[ab.id], fp.flipX) : null;
+                      const inkW = ink ? ink.wCm * (ink.ink[2] - ink.ink[0]) : 0, inkH = ink ? ink.hCm * (ink.ink[3] - ink.ink[1]) : 0;
+                      return (
+                        <div key={fp.id} id={'free-row-' + fp.id} className={'zone-card' + (on ? ' on' : '')}>
+                          <div className="row" style={{ gap: 4 }}>
+                            <button className="zone-head grow" aria-expanded={on} onClick={() => { setSelFree(on ? null : fp.id); setActiveZone(null); }}>
+                              <span className="small grow" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{fp.name || ab?.name || 'Mesa eliminada'}</span>
+                              {fp.locked && <Lock size={11} aria-label="Bloqueado" />}
+                              {fp.hidden ? <span className="chip">Oculto</span> : <span className="chip" title={r?.reason} style={r?.mode === 'none' ? { color: 'var(--warn)' } : undefined}>
+                                {!r ? '…' : r.mode === 'uv' ? 'Atlas UV' : r.mode === 'decal' ? 'Proyección' : 'Sin aplicar'}</span>}
+                            </button>
+                            <button className="icon-btn sm" title={fp.hidden ? 'Mostrar (H)' : 'Ocultar (H)'} aria-label={fp.hidden ? 'Mostrar' : 'Ocultar'} aria-pressed={!!fp.hidden} onClick={() => flagFree(fp.id, 'hidden')}>{fp.hidden ? <EyeOff size={12} /> : <Eye size={12} />}</button>
+                            <button className="icon-btn sm" title={fp.locked ? 'Desbloquear (L)' : 'Bloquear (L)'} aria-label={fp.locked ? 'Desbloquear' : 'Bloquear'} aria-pressed={!!fp.locked} onClick={() => flagFree(fp.id, 'locked')}>{fp.locked ? <Lock size={12} /> : <Unlock size={12} />}</button>
+                          </div>
+                          {on && ab && ink && (
+                            <div className="col" style={{ gap: 6, marginTop: 6 }}>
+                              <Select value={ab.id} onChange={v => updateFree(fp.id, { artboardId: v })} title="Mesa de trabajo de este estampado (se actualiza al editarla)"
+                                options={doc.state.artboards.map(a => ({ value: a.id, label: a.name }))} />
+                              <div className="zone-fields">
+                                <NumberField label="Ancho" suffix="cm" digits={1} step={0.1} min={0.5} max={200} value={inkW * fp.scale} disabled={fp.locked}
+                                  title="Ancho de lo impreso (la parte con tinta)" onChange={w => inkW > 0 && updateFree(fp.id, { scale: Math.min(20, Math.max(0.02, w / inkW)) }, 'width:' + fp.id)} />
+                                <NumberField label="Alto" suffix="cm" digits={1} step={0.1} min={0.5} max={200} value={inkH * fp.scale} disabled={fp.locked}
+                                  title="Alto de lo impreso (conserva la proporción)" onChange={h => inkH > 0 && updateFree(fp.id, { scale: Math.min(20, Math.max(0.02, h / inkH)) }, 'height:' + fp.id)} />
+                                <NumberField label="Giro" suffix="°" digits={0} step={1} min={-180} max={180} value={fp.rotation} disabled={fp.locked}
+                                  title="Giro alrededor del centro de lo impreso" onChange={d => updateFree(fp.id, { rotation: ((((d + 180) % 360) + 360) % 360) - 180 }, 'rotate:' + fp.id)} />
+                                <NumberField label="Escala" suffix="%" digits={0} step={1} min={2} max={2000} value={fp.scale * 100} disabled={fp.locked}
+                                  title="100 % = tamaño real de la mesa de trabajo" onChange={v => updateFree(fp.id, { scale: Math.min(20, Math.max(0.02, v / 100)) }, 'scale:' + fp.id)} />
+                              </div>
+                              <div className="row zone-tools" role="group" aria-label="Herramientas del estampado libre">
+                                <button className="icon-btn sm" title="Girar 90° a la izquierda" aria-label="Girar 90° a la izquierda" disabled={fp.locked} onClick={() => updateFree(fp.id, { rotation: ((((fp.rotation - 90 + 180) % 360) + 360) % 360) - 180 })}><RotateCcw size={13} /></button>
+                                <button className="icon-btn sm" title="Girar 90° a la derecha" aria-label="Girar 90° a la derecha" disabled={fp.locked} onClick={() => updateFree(fp.id, { rotation: ((((fp.rotation + 90 + 180) % 360) + 360) % 360) - 180 })}><RotateCw size={13} /></button>
+                                <button className={'icon-btn sm' + (fp.flipX ? ' active' : '')} title="Espejo horizontal" aria-label="Espejo horizontal" aria-pressed={!!fp.flipX} disabled={fp.locked} onClick={() => flagFree(fp.id, 'flipX')}><FlipHorizontal2 size={13} /></button>
+                                <button className="icon-btn sm" title="Subir (por encima de los demás)" aria-label="Subir" disabled={ri === 0} onClick={() => moveFree(fp.id, 1)}><ChevronUp size={13} /></button>
+                                <button className="icon-btn sm" title="Bajar" aria-label="Bajar" disabled={ri === arr.length - 1} onClick={() => moveFree(fp.id, -1)}><ChevronDown size={13} /></button>
+                                <div className="grow" />
+                                <button className="icon-btn sm" title="Editar esta mesa en el editor 2D" aria-label="Editar en 2D" onClick={() => { A.setActiveArtboard(ab.id); set({ screen: 'editor' }); }}><PenSquare size={13} /></button>
+                                <button className="icon-btn sm" title="Duplicar (⌘/Ctrl+D)" aria-label="Duplicar" onClick={() => duplicateFree(fp.id)}><Copy size={13} /></button>
+                                <button className="icon-btn sm" title="Quitar (Supr)" aria-label="Quitar estampado" onClick={() => { updateFree(fp.id, null); setSelFree(null); }}><Trash2 size={13} /></button>
+                              </div>
+                              <div className="tiny muted">Impreso {(inkW * fp.scale).toFixed(1)} × {(inkH * fp.scale).toFixed(1)} cm · flechas: mover 0,5 cm (Mayús: 5 cm)</div>
+                              {r?.mode === 'decal' && <div className="tiny muted">{r.reason} Se proyecta como calcomanía.</div>}
+                              {r?.mode === 'none' && !fp.hidden && <div className="tiny" style={{ color: 'var(--warn)' }}>{r.reason}</div>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="section-title">Mesas de trabajo</div>
+                <div className="tiny muted">Cada mesa es independiente (su tamaño, capas y arte) y alimenta los estampados que la usan: al editarla en 2D, la prenda se actualiza.</div>
+                <div className="col" style={{ gap: 2 }}>
+                  {doc.state.artboards.map(ab => {
+                    const uses = (freePrints ?? []).filter(p => p.artboardId === ab.id).length + Object.values(zones ?? {}).filter(z => z?.artboardId === ab.id).length;
+                    return (
+                      <div key={ab.id} className="row artboard-row" style={{ gap: 4 }}>
+                        <Frame size={12} style={{ flex: 'none', color: 'var(--muted)' }} />
+                        {renaming === ab.id
+                          ? <input className="input grow" autoFocus defaultValue={ab.name} aria-label="Nombre de la mesa"
+                              onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setRenaming(null); }}
+                              onBlur={e => { const v = e.target.value.trim(); if (v && v !== ab.name) A.updateArtboard(ab.id, { name: v }, 'Renombrar mesa'); setRenaming(null); }} />
+                          : <span className="small grow" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title="Doble clic para renombrar" onDoubleClick={() => setRenaming(ab.id)}>{ab.name}</span>}
+                        <span className="tiny muted" style={{ whiteSpace: 'nowrap' }}>{cmOf(ab.w, ab.dpi).toFixed(0)}×{cmOf(ab.h, ab.dpi).toFixed(0)} cm{uses ? ` · ${uses}` : ''}</span>
+                        <button className="icon-btn sm" title="Colocar esta mesa en la prenda con un clic" aria-label={`Colocar ${ab.name}`} disabled={!loadedId} onClick={() => { setNewArt(ab.id); setPlacing(ab.id); }}><MousePointerClick size={11} /></button>
+                        <button className="icon-btn sm" title="Editar en el editor 2D" aria-label={`Editar ${ab.name}`} onClick={() => { A.setActiveArtboard(ab.id); set({ screen: 'editor' }); }}><PenSquare size={11} /></button>
+                        <button className="icon-btn sm" title="Duplicar mesa (con su arte)" aria-label={`Duplicar ${ab.name}`} onClick={() => duplicateArtboard(ab.id)}><Copy size={11} /></button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="row">
+                  <button className="btn sm grow" onClick={() => { const nab = A.addArtboard(); if (nab) { A.setActiveArtboard(nab.id); toast(`«${nab.name}» creada: dibuja su arte en el editor 2D.`, 'ok'); } }}><Plus size={12} />Nueva mesa</button>
+                </div>
+              </>}
+              <div className="section-title">Zonas de impresión</div>
+              {!doc ? null
                 : zoneDefs(current.config).map(def => {
                   const p = zones?.[def.id], r = results[def.id], open = activeZone === def.id;
                   const ab = p?.artboardId ? doc.state.artboards.find(a => a.id === p.artboardId) : undefined;

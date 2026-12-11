@@ -670,3 +670,14 @@ button.chip.on { background: var(--accent-soft); color: var(--accent); border-co
 .panel.fill.sized { flex: 0 0 auto; }
 .panel-hresize { height: 7px; margin-top: -4px; cursor: row-resize; border-radius: 0 0 var(--radius) var(--radius); flex-shrink: 0; transition: background .12s; }
 .panel-hresize:hover, .panel-hresize:focus-visible { background: var(--accent-line); outline: none; }
+
+/* Estudio 3D: tiradores del estampado libre seleccionado (los coloca el visor tras cada fotograma) */
+.studio-handles { position: absolute; inset: 0; pointer-events: none; z-index: 3; overflow: hidden; }
+.studio-handles-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.studio-handles-svg .h-box { fill: none; stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; opacity: .55; }
+.studio-handles-svg .h-stem { stroke: var(--accent); stroke-width: 1; }
+.studio-handles .h-corner, .studio-handles .h-rot { position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; background: #fff; border: 1.5px solid var(--accent); box-shadow: 0 1px 3px rgba(0,0,0,.45); }
+.studio-handles .h-rot { border-radius: 50%; }
+.studio-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 4; padding: 6px 12px; font-size: 12px; pointer-events: none; white-space: nowrap; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
+.artboard-row { padding: 3px 4px; border-radius: var(--radius-sm); }
+.artboard-row:hover { background: var(--panel-2); }

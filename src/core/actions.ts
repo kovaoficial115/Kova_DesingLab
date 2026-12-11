@@ -1023,6 +1023,34 @@ function ancestorIds(layers: Layer[], l: Layer): string[] {
   for (let p = l.parentId; p; p = layers.find(x => x.id === p)?.parentId ?? null) out.push(p);
   return out;
 }
+/**
+ * Duplica una mesa de trabajo con su arte: las capas de primer nivel cuyo centro cae dentro de la
+ * mesa se copian (con sus hijas) y se desplazan a la mesa nueva, a la derecha de todas.
+ */
+export function duplicateArtboardWithContent(id: string) {
+  const s = docState();
+  const ab = s?.artboards.find(a => a.id === id);
+  if (!s || !ab) return;
+  const all = unionRect(s.artboards)!;
+  const nab: Artboard = { ...ab, id: uid('ab'), name: `${ab.name} copia`, x: Math.round(all.x + all.w + Math.max(200, ab.dpi * 0.5)), y: ab.y };
+  const dx = nab.x - ab.x, dy = nab.y - ab.y;
+  const inside = (l: Layer) => {
+    if (l.kind === 'group') {
+      const kids = descendants(s.layers, l.id).filter(k => k.kind !== 'group');
+      return kids.length > 0 && kids.every(inside);
+    }
+    const b = layerBounds(l), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    return cx >= ab.x && cx <= ab.x + ab.w && cy >= ab.y && cy <= ab.y + ab.h;
+  };
+  const top = s.layers.filter(l => !l.parentId && inside(l));
+  const shift = (l: Layer): Layer => (l.kind === 'group' ? l : { ...l, x: l.x + dx, y: l.y + dy });
+  commit('Duplicar mesa con su arte', st => {
+    const layers = [...st.layers];
+    for (const l of top) layers.push(...cloneLayerDeep(l, st.layers, null).map(shift));
+    return { ...st, layers, artboards: [...st.artboards, nab], activeArtboardId: nab.id };
+  });
+  return nab;
+}
 export function setActiveArtboard(id: string) { silent(s => ({ ...s, activeArtboardId: id })); }
 
 /** Tamaño de imagen: cambia resolución y/o remuestrea la mesa activa y su contenido. */

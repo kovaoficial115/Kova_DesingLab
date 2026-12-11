@@ -123,10 +123,26 @@ describe('sección social (formato 3)', () => {
 });
 
 describe('garment3d', () => {
+  it('estampados libres: se conservan los válidos y se normaliza la dirección', () => {
+    const g = sanitizeGarment3D({ ...garment, prints: [
+      { id: 'a', artboardId: 'ab1', anchor: [0, 0.1, 0.12], dir: [0, 0, 2], scale: 0.5, rotation: 15, locked: true },
+      { id: 'a', artboardId: 'ab2', anchor: [0.2, 0.3, 0], dir: [3, 0, 4], scale: 99, rotation: 0, hidden: true, flipX: 1 },
+      { id: 'b', artboardId: 'ab1', anchor: [0, 0], dir: [0, 0, 1], scale: 1, rotation: 0 },
+      { id: 'c', artboardId: 'ab1', anchor: [0, 0, 0], dir: [0, 0, 0], scale: 1, rotation: 0 },
+      'basura',
+    ] })!;
+    expect(g.prints).toEqual([
+      { id: 'a', artboardId: 'ab1', anchor: [0, 0.1, 0.12], dir: [0, 0, 1], scale: 0.5, rotation: 15, locked: true },
+      { id: 'a_', artboardId: 'ab2', anchor: [0.2, 0.3, 0], dir: [0.6, 0, 0.8], scale: 20, rotation: 0, hidden: true },
+    ]);
+    // un archivo sin estampados libres no gana la propiedad (formato idéntico al de antes)
+    expect('prints' in sanitizeGarment3D(garment)!).toBe(false);
+  });
   it('normaliza valores fuera de rango y descarta modelos sin referencia válida', () => {
-    const g = sanitizeGarment3D({ ...garment, color: 'rojo', zones: { front: { artboardId: 'ab1', x: 3, y: -1, scale: -2, rotation: 'x' }, pierna: {} } })!;
+    const g = sanitizeGarment3D({ ...garment, color: 'rojo', zones: { front: { artboardId: 'ab1', x: 9, y: -7, scale: -2, rotation: 'x' }, pierna: {} } })!;
     expect(g.color).toBe('#ffffff'); // sin color válido: el propio del modelo, sin teñir
-    expect(g.zones.front).toEqual({ artboardId: 'ab1', x: 1, y: 0, scale: 1, rotation: 0 });
+    // el área de la zona es una referencia: se puede salir de ella, con un límite para no perderlo de vista
+    expect(g.zones.front).toEqual({ artboardId: 'ab1', x: 3, y: -2, scale: 1, rotation: 0 });
     expect(Object.keys(g.zones)).toEqual(['front']);
     expect(sanitizeGarment3D({ ...garment, model: { source: 'asset', hash: 'corto' } })).toBeNull();
     expect(sanitizeGarment3D(null)).toBeNull();

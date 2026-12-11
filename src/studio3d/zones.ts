@@ -80,3 +80,16 @@ export function basisFor(view: ZoneView): Basis {
   const right = toward.clone().negate().cross(up).normalize();
   return { right, up, toward };
 }
+
+/**
+ * Base para proyectar en cualquier dirección (estampados libres). Para las cuatro direcciones
+ * horizontales coincide con `basisFor`. Mirando casi en vertical (hombros), «arriba» del arte
+ * apunta hacia la espalda, como lo leería alguien de frente.
+ */
+export function basisForDir(dir: THREE.Vector3): Basis {
+  const toward = dir.clone().normalize();
+  const up = Math.abs(toward.y) > 0.95 ? new THREE.Vector3(0, 0, toward.y > 0 ? -1 : 1) : new THREE.Vector3(0, 1, 0);
+  up.addScaledVector(toward, -up.dot(toward)).normalize();
+  const right = toward.clone().negate().cross(up).normalize();
+  return { right, up, toward };
+}

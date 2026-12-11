@@ -7,9 +7,9 @@
 
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
-import type { PrintZoneId, ZonePrint } from '../core/garment3d';
+import type { FreePrint, PrintZoneId, ZonePrint } from '../core/garment3d';
 import type { ZoneDef } from './zones';
-import { basisFor } from './zones';
+import { basisFor, basisForDir, type Basis } from './zones';
 import { Projector, type Hit } from './projector';
 import { isFabric, blankTexture, type FabricMaterial } from './fabric';
 
@@ -161,8 +161,6 @@ export function atlasFootprint(uvs: P2[], W: number, H: number) {
   return Math.max((u1 - u0) * W, (v1 - v0) * H);
 }
 
-/** capa de estampados de un material de tela: un lienzo transparente del tamaño del atlas */
-interface Composite { material: FabricMaterial; tex: THREE.CanvasTexture }
 /** lienzo y textura que se reutilizan entre aplicaciones (arrastrar un estampado repinta decenas de veces por segundo) */
 interface Atlas { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture }
 
@@ -187,79 +185,163 @@ export function surfacePolylines(proj: Projector, corners: P2[], closed = true, 
   return out;
 }
 
+/** Estampado libre listo para aplicar (ver `FreePrint`). */
+export interface PreparedFree {
+  print: FreePrint;
+  image: HTMLCanvasElement | ImageBitmap;
+  /** tamaño físico de la mesa de trabajo, metros */
+  sizeM: [number, number];
+  ink?: [number, number, number, number];
+}
+
+/** Base del plano de proyección de un estampado libre. */
+export const freeBasis = (p: Pick<FreePrint, 'dir'>) => basisForDir(new THREE.Vector3(...p.dir));
+
+/** Rectángulo de la parte con tinta de un estampado libre, centrado en su ancla. */
+export function freeFrame(p: FreePrint, sizeM: [number, number], ink: [number, number, number, number] | undefined, basis: Basis): PrintFrame {
+  const a = new THREE.Vector3(...p.anchor), [s0, t0, s1, t1] = ink ?? [0, 0, 1, 1];
+  return { cx: a.dot(basis.right), cy: a.dot(basis.up), w: sizeM[0] * p.scale * (s1 - s0), h: sizeM[1] * p.scale * (t1 - t0), angle: -THREE.MathUtils.degToRad(p.rotation) };
+}
+
+/** Clave de caché de una dirección de proyección (los proyectores se reutilizan por dirección). */
+export const dirKey = (b: Basis) => b.toward.toArray().map(v => v.toFixed(3)).join(',');
+
+/** Lo que se aplica de un estampado (de zona o libre), ya en el plano de su proyector. */
+interface Item {
+  key: string;
+  basis: Basis;
+  /** rectángulo de la parte con tinta */
+  f: PrintFrame;
+  image: HTMLCanvasElement | ImageBitmap;
+  ink?: [number, number, number, number];
+  zone?: ZoneDef;
+  overflow: boolean;
+}
+/** Resultado calculado de un estampado: se reutiliza mientras no cambie (arrastrar otro no lo recalcula). */
+interface Placed {
+  sig: string;
+  mode: PrintMode;
+  reason?: string;
+  overflow: boolean;
+  inkCm: [number, number];
+  mat: FabricMaterial | null;
+  uvs: P2[];
+  decals: THREE.Mesh[];
+  item: Item;
+}
+
+const imgIds = new WeakMap<object, number>();
+let imgCounter = 1;
+const imgId = (o: object) => { let v = imgIds.get(o); if (!v) imgIds.set(o, (v = imgCounter++)); return v; };
+const MAX_PROJECTORS = 10;
+
 /** Aplica estampados a una prenda cargada y los retira sin dejar nada en la GPU. */
 export class PrintLayer {
   private projectors = new Map<string, Projector>();
-  private decals: THREE.Mesh[] = [];
-  private composites: Composite[] = [];
+  private placed = new Map<string, Placed>();
   private atlases = new Map<FabricMaterial, Atlas>();
+  /** arrastre en curso: por material, el atlas con todo menos el estampado que se mueve */
+  private bases = new Map<FabricMaterial, { sig: string; canvas: HTMLCanvasElement }>();
+  private painted = new Set<FabricMaterial>();
   /** borde superior de la prenda en el plano de proyección (m) */
   readonly top: number = 0;
+  readonly meshes: THREE.Mesh[];
 
-  constructor(private scene: THREE.Object3D, private meshes: THREE.Mesh[], private renderer: THREE.WebGLRenderer) {
+  constructor(private scene: THREE.Object3D, meshes: THREE.Mesh[], private renderer: THREE.WebGLRenderer) {
+    this.meshes = meshes;
     const box = new THREE.Box3();
     meshes.forEach(m => box.expandByObject(m));
     this.top = box.max.y;
   }
 
-  projector(zone: ZoneDef) {
-    let p = this.projectors.get(zone.view);
-    if (!p) { p = new Projector(this.meshes, basisFor(zone.view)); this.projectors.set(zone.view, p); }
+  /** Proyector de una zona (por su lado) o de una base cualquiera. Se guardan los últimos usados. */
+  projector(zone: ZoneDef | Basis) {
+    const basis = 'toward' in zone ? zone : basisFor(zone.view);
+    const key = dirKey(basis);
+    let p = this.projectors.get(key);
+    if (p) { this.projectors.delete(key); this.projectors.set(key, p); return p; }
+    p = new Projector(this.meshes, basis);
+    this.projectors.set(key, p);
+    for (const k of this.projectors.keys()) { if (this.projectors.size <= MAX_PROJECTORS) break; this.projectors.delete(k); }
     return p;
   }
 
   /**
    * `atlas`: lado mínimo del lienzo al pintar (los renders de alta resolución lo suben a 4096).
    * Qué estampado va al atlas y cuál a calcomanía se decide siempre con el tamaño normal, para que
-   * el render coincida con lo que se ve en el visor.
+   * el render coincida con lo que se ve en el visor. `live`: clave del estampado que se está
+   * arrastrando; el resto del atlas se reutiliza tal cual (solo se repinta ese).
    */
-  apply(list: PreparedPrint[], o: { atlas?: number } = {}): PrintResult[] {
-    this.clear();
-    const results: PrintResult[] = [];
-    const byMaterial = new Map<FabricMaterial, { p: PreparedPrint; uvs: P2[] }[]>();
+  apply(list: PreparedPrint[], free: PreparedFree[] = [], o: { atlas?: number; live?: string | null } = {}): PrintResult[] {
+    const items: Item[] = [];
     for (const p of list) {
-      // solo cuenta la parte con tinta: los márgenes transparentes de la mesa no se estampan
       const f = inkFrame(printFrame(p.zone, p.print, p.sizeM, this.top), p.ink);
-      const overflow = overflows(p.zone, f, this.top);
-      const proj = this.projector(p.zone);
-      let mode: PrintMode = 'none', reason: string | undefined;
-      if (p.zone.uv) {
-        // rectángulo UV fijo del garment.json: el área de la zona va entera a ese rectángulo
-        const [u0, v0, u1, v1] = p.zone.uv, zw = p.zone.sizeCm[0] / 100, zh = p.zone.sizeCm[1] / 100;
-        const zx = p.zone.centerCm[0] / 100, zy = this.top - p.zone.centerCm[1] / 100;
-        const center = proj.sample(zx, zy);
-        const mat = center && this.material(center);
-        if (mat) {
-          const uvs: P2[] = [];
-          for (let j = 0; j <= GRID; j++) for (let i = 0; i <= GRID; i++) {
-            const [x, y] = framePoint(f, i / GRID, j / GRID);
-            uvs.push([u0 + ((x - zx) / zw + 0.5) * (u1 - u0), v0 + (0.5 - (y - zy) / zh) * (v1 - v0)]);
-          }
-          push(byMaterial, mat, { p, uvs });
-          mode = 'uv';
-        } else reason = 'La zona no cae sobre la prenda.';
-      } else {
-        const samples = sampleFrame(proj, f);
-        const c = classify(samples, f);
-        const mat = c.ok ? this.material(samples[0]!) : null;
-        // la capa de estampados se repite en todas las casillas: una casilla desplazada equivale a 0..1
-        const tileOk = c.ok;
-        const uvs = c.ok ? samples.map(s => [s!.uv![0] - c.tile[0], s!.uv![1] - c.tile[1]] as P2) : [];
-        const [W, H] = mat ? this.atlasSize(mat) : [0, 0];
-        const sharp = c.ok && atlasFootprint(uvs, W, H) >= MIN_ATLAS_PX;
-        if (c.ok && mat && tileOk && sharp) { push(byMaterial, mat, { p, uvs }); mode = 'uv'; }
-        else {
-          reason = !c.ok ? c.reason : !mat ? 'El material no admite atlas.' : !tileOk ? 'UV fuera del atlas (0–1).' : 'En el atlas UV se vería pixelado (zona pequeña).';
-          mode = this.decal(p, f, samples) ? 'decal' : 'none';
-          if (mode === 'none') reason = 'El estampado no cae sobre la prenda.';
-        }
-      }
-      results.push({ zone: p.zone.id, mode, ...(reason ? { reason } : {}), overflow, inkCm: [f.w * 100, f.h * 100] });
+      items.push({ key: p.zone.id, basis: basisFor(p.zone.view), f, image: p.image, ink: p.ink, zone: p.zone, overflow: overflows(p.zone, f, this.top) });
     }
-    for (const [mat, items] of byMaterial) this.paint(mat, items, o.atlas);
+    for (const p of free) {
+      const basis = freeBasis(p.print);
+      items.push({ key: p.print.id, basis, f: freeFrame(p.print, p.sizeM, p.ink, basis), image: p.image, ink: p.ink, overflow: false });
+    }
+    const keep = new Set(items.map(i => i.key));
+    for (const [k, pl] of this.placed) if (!keep.has(k)) { this.dropDecals(pl); this.placed.delete(k); }
+    const results: PrintResult[] = [];
+    const byMaterial = new Map<FabricMaterial, Placed[]>();
+    for (const it of items) {
+      const zuv = it.zone?.uv ? it.zone.uv.join() : '';
+      const sig = [dirKey(it.basis), it.f.cx, it.f.cy, it.f.w, it.f.h, it.f.angle, imgId(it.image), it.ink?.join() ?? '', zuv].join('|');
+      let pl = this.placed.get(it.key);
+      if (!pl || pl.sig !== sig) {
+        if (pl) this.dropDecals(pl);
+        pl = this.place(it, sig);
+        this.placed.set(it.key, pl);
+      } else pl.item = it;
+      if (pl.mode === 'uv' && pl.mat) push(byMaterial, pl.mat, pl);
+      results.push({ zone: it.key as PrintZoneId, mode: pl.mode, ...(pl.reason ? { reason: pl.reason } : {}), overflow: pl.overflow, inkCm: pl.inkCm });
+    }
+    const live = o.live ?? null;
+    for (const [mat, pls] of byMaterial) this.paint(mat, pls, o.atlas, live);
+    // materiales que se quedan sin estampados: de vuelta a la textura vacía
+    for (const mat of [...this.painted]) if (!byMaterial.has(mat)) {
+      const u = mat.userData.kovaFabric;
+      u.kPrintMap.value = blankTexture(); u.kPrintOn.value = 0;
+      this.painted.delete(mat);
+    }
     // los atlas que ya no se usan se liberan (16 MB por lienzo de 2048 px)
     for (const [mat, a] of this.atlases) if (!byMaterial.has(mat)) { a.tex.dispose(); this.atlases.delete(mat); }
+    if (!live) this.bases.clear();
     return results;
+  }
+
+  /** Decide cómo se aplica un estampado (atlas UV o calcomanía) y prepara lo necesario. */
+  private place(it: Item, sig: string): Placed {
+    const f = it.f, proj = this.projector(it.basis);
+    const base = { sig, overflow: it.overflow, inkCm: [f.w * 100, f.h * 100] as [number, number], decals: [] as THREE.Mesh[], item: it };
+    if (it.zone?.uv) {
+      // rectángulo UV fijo del garment.json: el área de la zona va entera a ese rectángulo
+      const z = it.zone, [u0, v0, u1, v1] = z.uv!, zw = z.sizeCm[0] / 100, zh = z.sizeCm[1] / 100;
+      const zx = z.centerCm[0] / 100, zy = this.top - z.centerCm[1] / 100;
+      const center = proj.sample(zx, zy);
+      const mat = center && this.material(center);
+      if (!mat) return { ...base, mode: 'none', reason: 'La zona no cae sobre la prenda.', mat: null, uvs: [] };
+      const uvs: P2[] = [];
+      for (let j = 0; j <= GRID; j++) for (let i = 0; i <= GRID; i++) {
+        const [x, y] = framePoint(f, i / GRID, j / GRID);
+        uvs.push([u0 + ((x - zx) / zw + 0.5) * (u1 - u0), v0 + (0.5 - (y - zy) / zh) * (v1 - v0)]);
+      }
+      return { ...base, mode: 'uv', mat, uvs };
+    }
+    const samples = sampleFrame(proj, f);
+    const c = classify(samples, f);
+    const mat = c.ok ? this.material(samples[0]!) : null;
+    // la capa de estampados se repite en todas las casillas: una casilla desplazada equivale a 0..1
+    const uvs = c.ok ? samples.map(s => [s!.uv![0] - c.tile[0], s!.uv![1] - c.tile[1]] as P2) : [];
+    const [W, H] = mat ? this.atlasSize(mat) : [0, 0];
+    const sharp = c.ok && atlasFootprint(uvs, W, H) >= MIN_ATLAS_PX;
+    if (c.ok && mat && sharp) return { ...base, mode: 'uv', mat, uvs };
+    let reason = !c.ok ? c.reason : !mat ? 'El material no admite atlas.' : 'En el atlas UV se vería pixelado (zona pequeña).';
+    const decals = this.decal(it, samples);
+    if (!decals.length) reason = 'El estampado no cae sobre la prenda.';
+    return { ...base, mode: decals.length ? 'decal' : 'none', reason, mat: null, uvs: [], decals };
   }
 
   /** Material de tela de la cara tocada (los de accesorios no reciben estampado en el atlas). */
@@ -279,7 +361,7 @@ export class PrintLayer {
     return [Math.round(img.width * k), Math.round(img.height * k)];
   }
 
-  private paint(material: FabricMaterial, items: { p: PreparedPrint; uvs: P2[] }[], min?: number) {
+  private paint(material: FabricMaterial, pls: Placed[], min: number | undefined, live: string | null) {
     const [W, H] = this.atlasSize(material, min);
     let a = this.atlases.get(material);
     if (!a || a.canvas.width !== W || a.canvas.height !== H) {
@@ -296,73 +378,114 @@ export class PrintLayer {
       this.atlases.set(material, a);
     }
     const g = a.canvas.getContext('2d')!;
+    const draw = (ctx: CanvasRenderingContext2D, list: Placed[]) => {
+      // la capa se muestrea con la UV tal cual (flipY desactivado: v = 0 es la fila superior)
+      for (const pl of list) paintWarp(ctx, pl.item.image as any, pl.uvs, W, H, false, GRID, pl.item.ink);
+    };
     g.setTransform(1, 0, 0, 1, 0, 0);
-    g.clearRect(0, 0, W, H);
     g.imageSmoothingQuality = 'high'; // el arte suele reducirse mucho al entrar en el atlas
-    // la capa se muestrea con la UV tal cual (flipY desactivado: v = 0 es la fila superior)
-    for (const { p, uvs } of items) paintWarp(g, p.image as any, uvs, W, H, false, GRID, p.ink);
+    const moving = live ? pls.filter(pl => pl.item.key === live) : [];
+    if (moving.length) {
+      // arrastre: el resto del atlas se pinta una vez y se reutiliza en cada fotograma
+      const others = pls.filter(pl => pl.item.key !== live);
+      const sig = `${W}x${H}|` + others.map(pl => pl.item.key + ':' + pl.sig).join(';');
+      let b = this.bases.get(material);
+      if (!b || b.sig !== sig || b.canvas.width !== W || b.canvas.height !== H) {
+        const canvas = b?.canvas.width === W && b.canvas.height === H ? b.canvas : document.createElement('canvas');
+        canvas.width = W; canvas.height = H;
+        const bg = canvas.getContext('2d')!;
+        bg.setTransform(1, 0, 0, 1, 0, 0);
+        bg.clearRect(0, 0, W, H);
+        bg.imageSmoothingQuality = 'high';
+        draw(bg, others);
+        b = { sig, canvas };
+        this.bases.set(material, b);
+      }
+      g.clearRect(0, 0, W, H);
+      g.drawImage(b.canvas, 0, 0);
+      draw(g, moving);
+    } else {
+      g.clearRect(0, 0, W, H);
+      draw(g, pls);
+    }
     // misma textura y mismo tamaño: la GPU la actualiza sin volver a reservar memoria
-    const tex = a.tex;
-    tex.needsUpdate = true;
+    a.tex.needsUpdate = true;
     const u = material.userData.kovaFabric;
-    u.kPrintMap.value = tex;
+    u.kPrintMap.value = a.tex;
     u.kPrintOn.value = 1;
-    this.composites.push({ material, tex });
+    this.painted.add(material);
   }
 
-  private decal(p: PreparedPrint, f: PrintFrame, samples: (Hit | null)[]) {
-    const proj = this.projector(p.zone);
+  private decal(it: Item, samples: (Hit | null)[]): THREE.Mesh[] {
+    const f = it.f, proj = this.projector(it.basis);
     const center = proj.sample(f.cx, f.cy) ?? samples.find(s => s) ?? null;
-    if (!center) return false;
-    const { right, up, toward } = basisFor(p.zone.view);
+    if (!center) return [];
+    const { right, up, toward } = it.basis;
     const c = Math.cos(f.angle), s = Math.sin(f.angle);
     const r = right.clone().multiplyScalar(c).addScaledVector(up, s);
     const u = up.clone().multiplyScalar(c).addScaledVector(right, -s);
     const orient = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().makeBasis(r, u, toward));
-    const tex = new THREE.CanvasTexture(p.image as any);
+    const tex = new THREE.CanvasTexture(it.image as any);
     tex.colorSpace = THREE.SRGBColorSpace;
-    if (p.ink) {
+    if (it.ink) {
       // la calcomanía cubre solo la caja con tinta: la textura se recorta igual (flipY: v hacia arriba)
-      const [s0, t0, s1, t1] = p.ink;
+      const [s0, t0, s1, t1] = it.ink;
       tex.repeat.set(s1 - s0, t1 - t0);
       tex.offset.set(s0, 1 - t1);
     }
     tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     const mat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 0.75, metalness: 0 });
-    // profundidad proporcional al estampado: abarca la curvatura de la tela sin alcanzar
-    // lo que hay detrás (la espalda, o el costado bajo una manga)
-    const size = new THREE.Vector3(f.w, f.h, THREE.MathUtils.clamp(0.3 * Math.min(f.w, f.h), 0.03, 0.1));
-    const pos = center.point.clone();
-    let any = false;
-    for (const mesh of proj.meshes) {
-      const geo = new DecalGeometry(mesh, pos, orient, size);
-      if (!geo.attributes.position?.count) { geo.dispose(); continue; }
-      const d = new THREE.Mesh(geo, any ? mat.clone() : mat);
-      d.renderOrder = 1;
-      d.name = `estampado:${p.zone.id}`;
-      this.scene.add(d);
-      this.decals.push(d);
-      any = true;
+    // profundidad: la de la tela visible bajo el estampado (las muestras son siempre la superficie
+    // más cercana a quien mira), con margen; así cubre la curva hacia el costado sin alcanzar la
+    // cara de atrás. Sin muestras suficientes, proporcional al tamaño como antes.
+    // solo la tela continua alrededor del centro: si una esquina cae en otra pieza más al fondo
+    // (el torso bajo una manga), no se alarga la calcomanía hasta ella
+    const band = Math.max(0.04, 0.6 * Math.max(f.w, f.h));
+    const zs = samples.filter((h): h is Hit => !!h && Math.abs(h.depth - center.depth) <= band).map(h => h.depth);
+    let pos = center.point.clone(), depth = THREE.MathUtils.clamp(0.3 * Math.min(f.w, f.h), 0.03, 0.1);
+    if (!it.zone && zs.length >= 4) { // las zonas clásicas conservan su profundidad de siempre
+      const z0 = Math.min(...zs), z1 = Math.max(...zs);
+      depth = THREE.MathUtils.clamp(z1 - z0 + 0.03, 0.03, 0.2);
+      pos = right.clone().multiplyScalar(f.cx).addScaledVector(up, f.cy).addScaledVector(toward, (z0 + z1) / 2);
     }
-    if (!any) { tex.dispose(); mat.dispose(); }
-    return any;
+    const size = new THREE.Vector3(f.w, f.h, depth);
+    const out: THREE.Mesh[] = [];
+    for (const mesh of proj.meshes) {
+      let geo: THREE.BufferGeometry = new DecalGeometry(mesh, pos, orient, size);
+      // estampado libre: fuera las caras que no miran hacia donde se proyecta (saldrían estiradas
+      // o en la cara de atrás al abarcar más profundidad)
+      if (!it.zone) geo = facingOnly(geo, toward, 0.2);
+      if (!geo.attributes.position?.count) { geo.dispose(); continue; }
+      const d = new THREE.Mesh(geo, out.length ? mat.clone() : mat);
+      d.renderOrder = 1;
+      d.name = `estampado:${it.key}`;
+      this.scene.add(d);
+      out.push(d);
+    }
+    if (!out.length) { tex.dispose(); mat.dispose(); }
+    return out;
+  }
+
+  private dropDecals(pl: Placed) {
+    const maps = new Set<THREE.Texture>();
+    for (const d of pl.decals) {
+      this.scene.remove(d);
+      d.geometry.dispose();
+      const m = d.material as THREE.MeshStandardMaterial;
+      if (m.map) maps.add(m.map);
+      m.dispose();
+    }
+    maps.forEach(t => t.dispose());
+    pl.decals = [];
   }
 
   /** Quita todo lo aplicado y devuelve los materiales a su estado original. */
   clear() {
-    for (const d of this.decals) {
-      this.scene.remove(d);
-      d.geometry.dispose();
-      const m = d.material as THREE.MeshStandardMaterial;
-      m.map?.dispose(); m.dispose();
-    }
-    this.decals = [];
-    for (const c of this.composites) {
-      const u = c.material.userData.kovaFabric;
-      // de vuelta a la textura vacía (el lienzo se conserva para la próxima aplicación)
-      if (u.kPrintMap.value === c.tex) { u.kPrintMap.value = blankTexture(); u.kPrintOn.value = 0; }
-    }
-    this.composites = [];
+    for (const pl of this.placed.values()) this.dropDecals(pl);
+    this.placed.clear();
+    for (const mat of this.painted) { const u = mat.userData.kovaFabric; u.kPrintMap.value = blankTexture(); u.kPrintOn.value = 0; }
+    this.painted.clear();
+    this.bases.clear();
   }
 
   dispose() {
@@ -371,6 +494,27 @@ export class PrintLayer {
     this.atlases.clear();
     this.projectors.clear();
   }
+}
+
+/** Copia de una geometría sin índice con solo los triángulos cuya normal media mira hacia `dir`. */
+export function facingOnly(geo: THREE.BufferGeometry, dir: THREE.Vector3, min: number): THREE.BufferGeometry {
+  const n = geo.attributes.normal, pos = geo.attributes.position;
+  if (!n || !pos || geo.index) return geo;
+  const keep: number[] = [];
+  for (let t = 0; t + 2 < pos.count; t += 3) {
+    let d = 0;
+    for (let k = 0; k < 3; k++) d += n.getX(t + k) * dir.x + n.getY(t + k) * dir.y + n.getZ(t + k) * dir.z;
+    if (d / 3 >= min) keep.push(t);
+  }
+  if (keep.length * 3 === pos.count) return geo;
+  const out = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(geo.attributes) as [string, THREE.BufferAttribute][]) {
+    const w = attr.itemSize, src = attr.array as Float32Array, dst = new Float32Array(keep.length * 3 * w);
+    keep.forEach((t, i) => dst.set(src.subarray(t * w, (t + 3) * w), i * 3 * w));
+    out.setAttribute(name, new THREE.BufferAttribute(dst, w));
+  }
+  geo.dispose();
+  return out;
 }
 
 function push<K, V>(m: Map<K, V[]>, k: K, v: V) { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); }

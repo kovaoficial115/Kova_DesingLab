@@ -13,7 +13,8 @@ export interface InkBox { x0: number; y0: number; x1: number; y1: number; cx: nu
 export interface Guide { axis: 'x' | 'y'; at: number }
 type Pos = Pick<ZonePrint, 'x' | 'y'>;
 
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+// el estampado puede salir del área (se avisa, no se impide); el límite solo evita perderlo de vista
+const clamp01 = (v: number) => Math.min(3, Math.max(-2, v));
 const rad = (deg: number) => (deg * Math.PI) / 180;
 
 /** Centro de la tinta respecto al centro del arte (cm), ya girado. */
