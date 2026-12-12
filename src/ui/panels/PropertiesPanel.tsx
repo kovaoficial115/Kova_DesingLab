@@ -15,6 +15,7 @@ import { RunStyleBar } from '../components/RunStyleBar';
 import { adjustRuns } from '../../core/textruns';
 import { runCommand } from '../commands';
 import { TextStyleRow, TextPathProps, VariantProps, BrandAssetProps } from './LinkedProps';
+import { DistressSection } from '../../fx/ui/DistressSection';
 
 const liveLayer = (id: string, patch: Partial<Layer> | ((l: Layer) => Partial<Layer>)) =>
   live(s => ({ ...s, layers: s.layers.map(l => (l.id === id ? { ...l, ...(typeof patch === 'function' ? patch(l) : patch) } : l)) }));
@@ -108,6 +109,7 @@ function LayerProps({ l, ab, doc }: { l: Layer; ab: Artboard; doc: Doc }) {
       )}
       {l.brand && <BrandAssetProps l={l} />}
       <VariantProps l={l} doc={doc} />
+      {l.kind !== 'group' && l.kind !== 'adjust' && <DistressSection l={l} />}
       {l.mask && (
         <>
           <div className="section-title">Máscara de capa</div>

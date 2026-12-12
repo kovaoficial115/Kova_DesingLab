@@ -6,7 +6,7 @@ import { createCanvas, ctx2d, cloneCanvas, layerMatrix, layerSize, textFont, tex
 import { childrenOf, descendants } from './doc';
 import { runOp } from '../engine/workerClient';
 import { bumpRender, get, isLive } from './store';
-import { fxDef } from '../engine/fx/registry';
+import { fxDef, isDistressFx } from '../engine/fx/registry';
 import { canvasGradient, dashArray, polygonPoints, lineGeometry, lineThickness, DEFAULT_STROKE_STYLE } from './paint';
 
 // ---------- identidad de objetos para firmas de caché ----------
@@ -293,7 +293,7 @@ function applyMask(src: HTMLCanvasElement, mask: HTMLCanvasElement) {
 // terminar se calcula solo la última versión (no se encolan trabajos al arrastrar un deslizador).
 // Mientras se arrastra, los efectos pesados sobre imágenes grandes se calculan reducidos (vista
 // previa) y al soltar se calcula a resolución completa, que es la que se exporta.
-interface Want { sig: string; scale: number; content: HTMLCanvasElement; l: Layer; useMask: boolean }
+interface Want { sig: string; scale: number; content: HTMLCanvasElement; l: Layer; useMask: boolean; unit: number }
 interface ProcEntry {
   sig: string; result: HTMLCanvasElement | null;
   draftSig: string; draft: HTMLCanvasElement | null;
@@ -314,7 +314,28 @@ function adjSig(l: Layer) {
 }
 const stackOf = (l: Layer) => l.adjustments.filter(a => a.enabled).map(a => ({ type: a.type, params: a.params, opacity: a.opacity, blend: a.blend }));
 
-function computeAdjusted(src: HTMLCanvasElement, l: Layer, scale: number): Promise<HTMLCanvasElement> {
+// ---------- entrada de los efectos de desgaste ----------
+// El desgaste mide sus tamaños en unidades de la capa: si el contenido se rasteriza a otra
+// resolución (texto o forma ampliados, vector a más px), los px se multiplican por esa proporción y
+// el patrón cae en el mismo sitio del diseño. Textos y formas ampliados se procesan a la escala a la
+// que se ven/imprimen, para que las grietas no salgan pixeladas.
+const hiResCache = new Map<string, { sig: string; k: number; canvas: HTMLCanvasElement }>();
+const hasDistress = (l: Layer) => l.adjustments.some(a => a.enabled && isDistressFx(a.type));
+function fxInput(l: Layer, content: HTMLCanvasElement, hasAdj: boolean): { src: HTMLCanvasElement; unit: number } {
+  if (!hasAdj || !hasDistress(l)) return { src: content, unit: 1 };
+  if (l.kind === 'text' || l.kind === 'shape') {
+    const k = sharpScale(Math.max(Math.abs(l.scaleX), Math.abs(l.scaleY)), content.width, content.height);
+    if (k <= 1) { hiResCache.delete(l.id); return { src: content, unit: 1 }; }
+    const sig = l.kind === 'text' ? JSON.stringify(l.text) : JSON.stringify(l.shape);
+    let e = hiResCache.get(l.id);
+    if (!e || e.sig !== sig || e.k !== k) { e = { sig, k, canvas: l.kind === 'text' ? renderText(l, k) : renderShape(l, k) }; hiResCache.set(l.id, e); }
+    return { src: e.canvas, unit: k };
+  }
+  if (l.kind === 'vector' && l.vector?.w) return { src: content, unit: content.width / l.vector.w };
+  return { src: content, unit: 1 };
+}
+
+function computeAdjusted(src: HTMLCanvasElement, l: Layer, scale: number, unit = 1): Promise<HTMLCanvasElement> {
   let input = src;
   if (scale < 1) {
     input = createCanvas(Math.max(1, Math.round(src.width * scale)), Math.max(1, Math.round(src.height * scale)));
@@ -323,7 +344,7 @@ function computeAdjusted(src: HTMLCanvasElement, l: Layer, scale: number): Promi
     g.drawImage(src, 0, 0, input.width, input.height);
   }
   const img = getImageData(input);
-  return runOp('adjust', img, { adjustments: stackOf(l), scale }).then(r => {
+  return runOp('adjust', img, { adjustments: stackOf(l), scale: scale * unit }).then(r => {
     const c = createCanvas(input.width, input.height);
     ctx2d(c).putImageData(r.image!, 0, 0);
     return c;
@@ -332,7 +353,7 @@ function computeAdjusted(src: HTMLCanvasElement, l: Layer, scale: number): Promi
 
 function startJob(e: ProcEntry, want: Want) {
   e.running = want;
-  computeAdjusted(want.content, want.l, want.scale).then(c => {
+  computeAdjusted(want.content, want.l, want.scale, want.unit).then(c => {
     const out = want.useMask ? applyMask(c, want.l.mask!) : c;
     if (want.scale < 1) { e.draft = out; e.draftSig = want.sig; }
     else { e.result = out; e.sig = want.sig; }
@@ -366,7 +387,8 @@ export function processedContent(l: Layer, bypass = false, allowDraft = false): 
   const useMask = !!(l.mask && l.maskEnabled);
   if (!hasAdj && !useMask) return content;
   const key = l.id + (bypass ? ':b' : '');
-  const sig = `${oid(content)}|${hasAdj ? adjSig(l) : ''}|${useMask ? oid(l.mask) : 0}`;
+  const { src, unit } = fxInput(l, content, hasAdj);
+  const sig = `${oid(src)}|${hasAdj ? adjSig(l) : ''}|${useMask ? oid(l.mask) : 0}`;
   let e = procCache.get(key);
   if (!e) { e = { sig: '', result: null, draftSig: '', draft: null, running: null, want: null, waiters: [] }; procCache.set(key, e); }
   if (e.sig === sig && e.result) return e.result;
@@ -375,14 +397,14 @@ export function processedContent(l: Layer, bypass = false, allowDraft = false): 
     e.sig = sig;
     return e.result;
   }
-  const draftNow = isDraftTime(l, content);
+  const draftNow = isDraftTime(l, src);
   if (draftNow) {
     if (!(e.draftSig === sig && e.draft)) {
-      const k = Math.sqrt(DRAFT_PIXELS / (content.width * content.height));
-      request(e, { sig, scale: Math.max(0.2, Math.min(1, k)), content, l, useMask });
+      const k = Math.sqrt(DRAFT_PIXELS / (src.width * src.height));
+      request(e, { sig, scale: Math.max(0.2, Math.min(1, k)), content: src, l, useMask, unit });
     }
     if (allowDraft && e.draft) return e.draft;
-  } else request(e, { sig, scale: 1, content, l, useMask });
+  } else request(e, { sig, scale: 1, content: src, l, useMask, unit });
   return e.result ?? content;
 }
 
@@ -395,10 +417,11 @@ function whenReady(l: Layer): Promise<void> | null {
   if (!content) return null;
   const hasAdj = l.adjustments.some(a => a.enabled), useMask = !!(l.mask && l.maskEnabled);
   if (!hasAdj) return null;
-  const sig = `${oid(content)}|${adjSig(l)}|${useMask ? oid(l.mask) : 0}`;
+  const { src, unit } = fxInput(l, content, hasAdj);
+  const sig = `${oid(src)}|${adjSig(l)}|${useMask ? oid(l.mask) : 0}`;
   if (e.sig === sig && e.result) return null;
-  if (!e.running) request(e, { sig, scale: 1, content, l, useMask });
-  else if (!(e.running.sig === sig && e.running.scale >= 1)) e.want = { sig, scale: 1, content, l, useMask };
+  if (!e.running) request(e, { sig, scale: 1, content: src, l, useMask, unit });
+  else if (!(e.running.sig === sig && e.running.scale >= 1)) e.want = { sig, scale: 1, content: src, l, useMask, unit };
   return new Promise<void>(res => e.waiters.push(res));
 }
 
@@ -419,8 +442,8 @@ export async function bakedLayerCanvas(l: Layer): Promise<HTMLCanvasElement | nu
 }
 
 /** Las fuentes disponibles cambiaron: re-rasterizar textos (y formas, que son baratas). */
-export function invalidateTextContent() { clearTextMetrics(); contentCache.clear(); sharpCache.clear(); }
-export function invalidateLayer(id: string) { procCache.delete(id); contentCache.delete(id); sharpCache.delete(id); vectorCache.delete(id); adjCache.delete(id); }
+export function invalidateTextContent() { clearTextMetrics(); contentCache.clear(); sharpCache.clear(); hiResCache.clear(); }
+export function invalidateLayer(id: string) { hiResCache.delete(id); procCache.delete(id); contentCache.delete(id); sharpCache.delete(id); vectorCache.delete(id); adjCache.delete(id); }
 
 // ---------- reducciones (mipmaps) ----------
 // drawImage reduce con muestreo bilineal: al alejar el zoom no promedia los píxeles que se salta

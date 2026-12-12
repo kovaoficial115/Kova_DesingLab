@@ -6,10 +6,10 @@ import type { Adjustment, DocState, Layer } from '../core/types';
 import { commit, live, cancelLive, finishLive, docState, activeDoc, activeArtboard, toast, set, get } from '../core/store';
 import { adjustLayer } from '../core/doc';
 import { newAdjustmentLayer } from '../core/adjustLayers';
-import { adjustmentDefaults } from '../core/actions';
+import { adjustmentDefaults, duplicateSelectedLayers } from '../core/actions';
 import { layerContent } from '../core/render';
 import { layerSize, uid, getImageData, createCanvas, ctx2d } from '../core/util';
-import { FX, FX_LIST, type FxCat, scaleParams } from '../engine/fx/registry';
+import { FX, FX_LIST, type FxCat, scaleParams, isDistressFx } from '../engine/fx/registry';
 import { BUILTIN_PRESETS, type FxPreset, type PresetCat, type PresetItem, PRESET_CATS } from '../engine/fx/presets';
 import { parseCube, encodeLut, cubeText, type Lut3D } from '../engine/fx/color';
 import { runOp } from '../engine/workerClient';
@@ -95,6 +95,8 @@ function contentSide(l: Layer) {
 }
 /** Factor para pasar valores pensados a 1080 px a la resolución de esta capa. */
 export const refScale = (l: Layer, ref = REF_SIDE) => Math.max(0.2, Math.min(8, contentSide(l) / ref));
+/** Igual, en unidades de la capa (el desgaste mide en ellas, sea cual sea la resolución del contenido). */
+const unitRefScale = (l: Layer, ref = REF_SIDE) => { const s = layerSize(l); return Math.max(0.02, Math.min(20, (Math.min(s.w, s.h) || ref) / ref)); };
 
 // ---------------- aplicar ----------------
 const targets = (s: DocState) => s.layers.filter(l => s.selectedLayerIds.includes(l.id) && l.kind !== 'group');
@@ -109,10 +111,10 @@ function openStack(layerId: string, adjId: string) {
   set(st => ({ fxFocus: { layerId, adjId }, panels: st.panels.map(p => (p.id === 'adjustments' ? { ...p, visible: true, collapsed: false } : p)) }));
 }
 function itemsFor(l: Layer, items: PresetItem[], ref: number): Adjustment[] {
-  const k = refScale(l, ref);
+  const k = refScale(l, ref), ku = unitRefScale(l, ref);
   return items.map(it => ({
     id: uid('adj'), type: it.type, enabled: it.enabled !== false,
-    params: scaleParams(it.type, { ...defaultsOf(it.type), ...structuredClone(it.params) }, k),
+    params: scaleParams(it.type, { ...defaultsOf(it.type), ...structuredClone(it.params) }, isDistressFx(it.type) ? ku : k),
     ...(typeof it.opacity === 'number' && it.opacity < 100 ? { opacity: it.opacity } : {}),
     ...(it.blend && it.blend !== 'normal' ? { blend: it.blend } : {}),
     ...(it.name ? { name: it.name } : {}),
@@ -182,11 +184,11 @@ export function commitPreviewAs(p: FxPreset, mode: 'append' | 'replace' = 'appen
 /** Guarda la pila de la capa como preajuste propio (los px se guardan a la escala de referencia). */
 export function presetFromLayer(l: Layer, name: string, cat: PresetCat = 'custom'): FxPreset | null {
   if (!l.adjustments.length) { toast('La capa no tiene efectos que guardar', 'warn'); return null; }
-  const k = 1 / refScale(l);
+  const k = 1 / refScale(l), ku = 1 / unitRefScale(l);
   return {
     id: uid('fxp'), name: name.trim() || 'Mi preajuste', cat, ref: REF_SIDE,
     items: l.adjustments.map(a => ({
-      type: a.type, params: scaleParams(a.type, structuredClone(a.params), k),
+      type: a.type, params: scaleParams(a.type, structuredClone(a.params), isDistressFx(a.type) ? ku : k),
       ...(typeof a.opacity === 'number' ? { opacity: a.opacity } : {}), ...(a.blend ? { blend: a.blend } : {}),
       ...(a.enabled ? {} : { enabled: false }), ...(a.name ? { name: a.name } : {}),
     })),
@@ -275,7 +277,7 @@ export function duplicateAdj(layerId: string, adjId: string) {
 export function resetAdj(layer: Layer, adjId: string) {
   const a = layer.adjustments.find(x => x.id === adjId);
   if (!a) return;
-  const params = FX[a.type] ? scaleParams(a.type, defaultsOf(a.type), refScale(layer)) : defaultsOf(a.type);
+  const params = FX[a.type] ? scaleParams(a.type, defaultsOf(a.type), isDistressFx(a.type) ? unitRefScale(layer) : refScale(layer)) : defaultsOf(a.type);
   // las LUT conservan su tabla: solo vuelve la intensidad
   const keep = a.type === 'lut' ? { name: a.params.name, size: a.params.size, data: a.params.data } : {};
   commit('Restablecer efecto', mapAdj(layer.id, list => list.map(x => (x.id === adjId ? { ...x, params: { ...params, ...keep }, opacity: undefined, blend: undefined } : x))));
@@ -345,3 +347,26 @@ function sampleImage(size: number) {
 }
 
 export { activeDoc };
+
+// ---------------- desgaste ----------------
+/** Cambia el estilo de un desgaste conservando sus valores (tamaños, semilla, mezcla). */
+export function setDistressStyle(layerId: string, adjId: string, type: string) {
+  if (!isDistressFx(type)) return;
+  commit('Estilo de desgaste', mapAdj(layerId, list => list.map(a => (a.id === adjId ? { ...a, type, name: undefined } : a))));
+}
+/** Nuevo patrón al azar para todos los desgastes de la capa (el diseño no cambia). */
+export function reseedDistress(layerId: string, adjId?: string) {
+  commit('Nuevo patrón de desgaste', mapAdj(layerId, list => list.map(a => (isDistressFx(a.type) && (!adjId || a.id === adjId) ? { ...a, params: { ...a.params, seed: Math.floor(Math.random() * 99999) } } : a))));
+}
+/** Duplica las capas seleccionadas y da a la copia otro patrón de desgaste (variante). */
+export function duplicateDistressVariant() {
+  const s = docState();
+  if (!s) return;
+  const before = new Set(s.layers.map(l => l.id));
+  duplicateSelectedLayers();
+  const after = docState();
+  if (!after) return;
+  const fresh = new Set(after.layers.filter(l => !before.has(l.id)).map(l => l.id));
+  if (!fresh.size) return;
+  commit('Variante de desgaste', st => ({ ...st, layers: st.layers.map(l => (fresh.has(l.id) ? { ...l, name: l.name.replace(/( · variante)*$/, '') + ' · variante', adjustments: l.adjustments.map(a => (isDistressFx(a.type) ? { ...a, params: { ...a.params, seed: Math.floor(Math.random() * 99999) } } : a)) } : l)) }));
+}

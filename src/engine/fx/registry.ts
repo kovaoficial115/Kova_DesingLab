@@ -11,13 +11,15 @@ import * as An from './analog';
 import * as Gw from './glow';
 import * as Co from './color';
 import * as Tx from './texture';
+import { runDistress, DISTRESS_STYLES, type DistressStyle } from './distress';
 import { HSL_RANGES, SEL_RANGES } from './color';
 
-export type FxCat = 'blur' | 'noise' | 'distortion' | 'glitch' | 'vhs' | 'crt' | 'glow' | 'color' | 'texture';
+export type FxCat = 'blur' | 'noise' | 'distortion' | 'glitch' | 'vhs' | 'crt' | 'glow' | 'color' | 'texture' | 'distress';
 export const FX_CATS: { id: FxCat; label: string }[] = [
   { id: 'blur', label: 'Desenfoque' }, { id: 'noise', label: 'Ruido y grano' }, { id: 'distortion', label: 'Distorsión' },
   { id: 'glitch', label: 'Glitch' }, { id: 'vhs', label: 'VHS' }, { id: 'crt', label: 'CRT' }, { id: 'glow', label: 'Neón y brillo' },
   { id: 'color', label: 'Color Lab' }, { id: 'texture', label: 'Texturas' },
+  { id: 'distress', label: 'Desgaste' },
 ];
 
 interface PBase { k: string; label: string; tip?: string; when?: (p: any) => boolean; group?: string }
@@ -67,6 +69,42 @@ const TEX_BASE: ParamDef[] = [
 ];
 
 const NOISE_KINDS: [string, string][] = [['gaussian', 'Gaussiano'], ['uniform', 'Uniforme'], ['film', 'Grano de película'], ['analog', 'Analógico'], ['chromatic', 'Cromático'], ['mono', 'Monocromático'], ['digital', 'Digital'], ['sensor', 'Sensor']];
+
+// ---------------- desgaste textil (quita alfa: grietas y zonas vacías de verdad) ----------------
+const G_MAIN = 'Principal', G_SHAPE = 'Forma', G_PAT = 'Patrón';
+const DISTRESS_PARAMS: ParamDef[] = [
+  { ...PCT('amount', 'Intensidad', 0, 100, { tip: 'Cuánto material se pierde en total.' }), group: G_MAIN } as ParamDef,
+  { ...PX('size', 'Tamaño de grietas', 4, 2000, { tip: 'Tamaño de las grietas o del motivo principal (en px de la capa).' }), group: G_MAIN } as ParamDef,
+  { ...PX('width', 'Grosor de fracturas', 0.5, 200, { step: 0.5, digits: 1, tip: 'Grosor de grietas y raspaduras.' }), group: G_MAIN } as ParamDef,
+  { ...PCT('density', 'Densidad', 0, 100, { tip: 'Cantidad de zonas desgastadas.' }), group: G_MAIN } as ParamDef,
+  { ...PCT('holes', 'Perforaciones', 0, 100, { tip: 'Poros y motas pequeñas que dejan ver la prenda.' }), group: G_MAIN } as ParamDef,
+  { ...PCT('irregular', 'Irregularidad'), group: G_SHAPE, tip: 'Bordes y formas más orgánicos e impredecibles.' } as ParamDef,
+  { ...ANG('angle', 'Dirección de raspaduras'), group: G_SHAPE } as ParamDef,
+  { ...PCT('contrast', 'Contraste'), group: G_SHAPE, tip: 'Alto: bordes duros y zonas 100 % vacías (lo ideal para DTF). Bajo: transiciones suaves y semitransparentes.' } as ParamDef,
+  { ...PCT('edges', 'Bordes gastados'), group: G_SHAPE, tip: 'La tinta se pierde primero por el contorno de la silueta.' } as ParamDef,
+  R('scale', 'Escala del patrón', 10, 400, { unit: '%', group: G_PAT }),
+  { ...ANG('rotation', 'Rotación del patrón'), group: G_PAT } as ParamDef,
+  { ...PCT('variation', 'Variación'), group: G_PAT, tip: 'Unas zonas más gastadas que otras.' } as ParamDef,
+  { ...PCT('spread', 'Distribución'), group: G_PAT, tip: '0 %: repartido por todo el diseño. 100 %: concentrado en manchas.' } as ParamDef,
+  { ...SEED, group: G_MAIN },
+];
+const DISTRESS_DEFAULTS: Record<DistressStyle, Record<string, number>> = {
+  cracked: { amount: 70, size: 260, width: 14, density: 55, holes: 25, irregular: 60, angle: 0, contrast: 90, edges: 30, variation: 40, spread: 20 },
+  vintage: { amount: 60, size: 220, width: 6, density: 45, holes: 45, irregular: 55, angle: 0, contrast: 85, edges: 40, variation: 50, spread: 25 },
+  heavy: { amount: 72, size: 260, width: 10, density: 55, holes: 55, irregular: 70, angle: 90, contrast: 90, edges: 50, variation: 55, spread: 30 },
+  grunge: { amount: 70, size: 200, width: 10, density: 50, holes: 55, irregular: 75, angle: 0, contrast: 85, edges: 45, variation: 50, spread: 35 },
+  scratched: { amount: 70, size: 240, width: 9, density: 50, holes: 15, irregular: 40, angle: -8, contrast: 90, edges: 15, variation: 45, spread: 20 },
+  crackedInk: { amount: 70, size: 200, width: 6, density: 60, holes: 25, irregular: 55, angle: 0, contrast: 92, edges: 25, variation: 35, spread: 15 },
+  faded: { amount: 60, size: 260, width: 4, density: 50, holes: 30, irregular: 50, angle: 0, contrast: 80, edges: 30, variation: 60, spread: 30 },
+  worn: { amount: 60, size: 200, width: 6, density: 45, holes: 40, irregular: 55, angle: 0, contrast: 85, edges: 35, variation: 45, spread: 20 },
+};
+const distressDefs: FxDef[] = DISTRESS_STYLES.map(st => ({
+  id: 'distress' + st.id[0].toUpperCase() + st.id.slice(1), label: st.label, cat: 'distress' as FxCat, desc: st.desc, heavy: true,
+  params: DISTRESS_PARAMS, defaults: { ...DISTRESS_DEFAULTS[st.id], scale: 100, rotation: 0, seed: 1 },
+  run: (img: Px, p: any) => runDistress(img, p, st.id),
+}));
+/** ¿Es un efecto de desgaste? (sus px se miden en unidades de la capa, no del mapa de bits) */
+export const isDistressFx = (type: string) => FX[type]?.cat === 'distress';
 
 const defs: FxDef[] = [
   // ---------------- desenfoques ----------------
@@ -187,6 +225,7 @@ const defs: FxDef[] = [
   { id: 'scanlineTexture', label: 'Líneas (textura)', cat: 'texture', desc: 'Líneas de barrido como textura, con rotación.', params: [PX('spacing', 'Separación', 1, 60, { step: 0.5, digits: 1 }), PCT('thickness', 'Grosor'), ...TEX_BASE.filter(p => p.k !== 'seed')], defaults: { spacing: 4, thickness: 45, scale: 100, rotation: 0, opacity: 40, mode: 'multiply' }, run: Tx.scanlineTexture },
 ];
 
+defs.push(...distressDefs);
 export const FX: Record<string, FxDef> = Object.fromEntries(defs.map(d => [d.id, d]));
 export const fxDef = (id: string): FxDef | undefined => FX[id];
 export const FX_LIST = defs;

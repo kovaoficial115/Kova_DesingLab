@@ -681,3 +681,9 @@ button.chip.on { background: var(--accent-soft); color: var(--accent); border-co
 .studio-hint { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 4; padding: 6px 12px; font-size: 12px; pointer-events: none; white-space: nowrap; max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
 .artboard-row { padding: 3px 4px; border-radius: var(--radius-sm); }
 .artboard-row:hover { background: var(--panel-2); }
+
+/* desgaste textil (Propiedades) */
+.distress-styles .chip { cursor: pointer; }
+.distress-styles .chip:hover:not(:disabled) { border-color: var(--accent-line); color: var(--text); }
+.distress-card { border: 1px solid var(--border-2); border-radius: 6px; padding: 4px 6px; background: var(--panel-2); }
+.distress-card.off { opacity: .6; }

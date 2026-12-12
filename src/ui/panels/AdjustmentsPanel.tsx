@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Trash2, Copy, RotateCcw, GripVertical, Plus, Save, Download, Zap, Tv, Monitor, Grid3x3, Check as CheckIcon, Sun, Contrast, Droplet, Palette, SunMedium, Spline, BarChart3, Blend, Layers2, SquareSplitHorizontal, Waves, Focus, Sparkle, PaintBucket, Rainbow, ArrowLeftRight } from 'lucide-react';
+import { Eye, EyeOff, Trash2, Copy, RotateCcw, GripVertical, Plus, Save, Download, Zap, Tv, Monitor, Grid3x3, Check as CheckIcon, Sun, Contrast, Droplet, Palette, SunMedium, Spline, BarChart3, Blend, Layers2, SquareSplitHorizontal, Waves, Focus, Sparkle, PaintBucket, Rainbow, ArrowLeftRight, SprayCan } from 'lucide-react';
 import { live, finishLive, set, useStore, toast, liveBaseState } from '../../core/store';
 import { fxDef } from '../../engine/fx/registry';
 import { FX_BLENDS } from '../../engine/fx/core';
@@ -200,7 +200,7 @@ function SavePresetRow({ l, onDone }: { l: Layer; onDone: () => void }) {
   );
 }
 
-const catIcon: Record<string, any> = { blur: Waves, noise: Sparkle, distortion: Spline, glitch: Zap, vhs: Tv, crt: Monitor, glow: Sun, color: Palette, texture: Grid3x3 };
+const catIcon: Record<string, any> = { blur: Waves, noise: Sparkle, distortion: Spline, glitch: Zap, vhs: Tv, crt: Monitor, glow: Sun, color: Palette, texture: Grid3x3, distress: SprayCan };
 
 export function AdjustmentsPanel({ doc }: { doc: Doc }) {
   // durante la vista previa al pasar el ratón por un preajuste el panel sigue mostrando la pila

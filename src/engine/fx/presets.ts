@@ -2,11 +2,11 @@
 // en efectos normales de la pila, con todos sus parámetros a la vista. Los valores en px están
 // pensados para un lado corto de 1080 px y se escalan a la resolución de cada capa.
 
-export type PresetCat = 'analog' | 'vhs' | 'glitch' | 'crt' | 'cinematic' | 'cyberpunk' | 'editorial' | 'photography' | 'custom';
+export type PresetCat = 'analog' | 'vhs' | 'glitch' | 'crt' | 'cinematic' | 'cyberpunk' | 'editorial' | 'photography' | 'distress' | 'custom';
 export const PRESET_CATS: { id: PresetCat; label: string }[] = [
   { id: 'analog', label: 'Analógico' }, { id: 'vhs', label: 'VHS' }, { id: 'glitch', label: 'Glitch' }, { id: 'crt', label: 'CRT' },
   { id: 'cinematic', label: 'Cine' }, { id: 'cyberpunk', label: 'Cyberpunk' }, { id: 'editorial', label: 'Editorial' },
-  { id: 'photography', label: 'Fotografía' }, { id: 'custom', label: 'Mis preajustes' },
+  { id: 'photography', label: 'Fotografía' }, { id: 'distress', label: 'Desgaste textil' }, { id: 'custom', label: 'Mis preajustes' },
 ];
 
 export interface PresetItem { type: string; params: Record<string, any>; opacity?: number; blend?: string; enabled?: boolean; name?: string }
@@ -253,5 +253,26 @@ export const BUILTIN_PRESETS: FxPreset[] = [
     { type: 'splitToning', params: { hHue: 45, hSat: 25, sHue: 8, sSat: 70, balance: -15 } },
     { type: 'halation', params: { threshold: 55, radius: 30, intensity: 90, color: '#ff5a1a' } },
     { type: 'noise', params: { kind: 'film', amount: 40, size: 1.9, density: 100, mono: true, contrast: 25, seed: 9 } },
+  ]),
+  // ---------------- desgaste textil (solo quitan alfa: listos para DTF) ----------------
+  P('distress-washed', 'Camiseta lavada', 'distress', 'Estampado de años de lavadora: poros repartidos y tinta que se dispersa.', [
+    { type: 'distressWorn', params: { amount: 55, density: 40, holes: 45, seed: 3 } },
+    { type: 'distressFaded', params: { amount: 40, density: 35, seed: 8 } },
+  ]),
+  P('distress-dry-crack', 'Tinta reseca', 'distress', 'Grietas grandes que cruzan las letras sobre una red fina de tinta cuarteada.', [
+    { type: 'distressCracked', params: { amount: 65, density: 45, seed: 5 } },
+    { type: 'distressCrackedInk', params: { amount: 45, density: 40, holes: 10, seed: 12 } },
+  ]),
+  P('distress-street', 'Muro urbano', 'distress', 'Erosión fuerte con vetas verticales y salpicaduras vacías.', [
+    { type: 'distressHeavy', params: { amount: 42, density: 35, angle: 90, seed: 2 } },
+    { type: 'distressGrunge', params: { amount: 30, density: 25, seed: 9 } },
+  ]),
+  P('distress-motion', 'Arrastre horizontal', 'distress', 'Raspaduras y vetas en horizontal, con grano en los bordes.', [
+    { type: 'distressScratched', params: { amount: 75, angle: 0, density: 60, seed: 4 } },
+    { type: 'distressVintage', params: { amount: 40, density: 30, seed: 6 } },
+  ]),
+  P('distress-stencil', 'Plantilla en spray', 'distress', 'Spray irregular con textura de superficie y bordes poco nítidos.', [
+    { type: 'distressFaded', params: { amount: 55, density: 50, variation: 70, seed: 11 } },
+    { type: 'distressWorn', params: { amount: 40, density: 30, seed: 7 } },
   ]),
 ];

@@ -2,7 +2,7 @@
 // búsqueda, categorías, favoritos, vista previa al pasar el ratón e importación/exportación.
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search, Star, FileUp, FileDown, Copy, Trash2, Pencil, Waves, Sparkle, Spline, Zap, Tv, Monitor, Sun, Palette, Grid3x3, Plus, Layers2 } from 'lucide-react';
+import { Search, Star, FileUp, FileDown, Copy, Trash2, Pencil, Waves, Sparkle, Spline, Zap, Tv, Monitor, Sun, Palette, Grid3x3, Plus, Layers2, SprayCan } from 'lucide-react';
 import type { Doc, Layer } from '../../core/types';
 import { useStore } from '../../core/store';
 import { layerContent, oid } from '../../core/render';
@@ -14,7 +14,7 @@ import {
   importPresets, exportPresets, deletePreset, duplicatePreset, renamePreset, importLut, applyAsAdjustmentLayer,
 } from '../lib';
 
-export const catIcon: Record<FxCat, any> = { blur: Waves, noise: Sparkle, distortion: Spline, glitch: Zap, vhs: Tv, crt: Monitor, glow: Sun, color: Palette, texture: Grid3x3 };
+export const catIcon: Record<FxCat, any> = { blur: Waves, noise: Sparkle, distortion: Spline, glitch: Zap, vhs: Tv, crt: Monitor, glow: Sun, color: Palette, texture: Grid3x3, distress: SprayCan };
 const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const PREVIEW_KEY = 'kova.fx.hoverPreview';
 const DEST_KEY = 'kova.fx.dest';

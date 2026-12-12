@@ -294,7 +294,8 @@ export async function rasterizeLayer(id: string, opts: { bakeScale?: boolean } =
   let patch: Partial<Layer> = {};
   if (opts.bakeScale || l.kind === 'vector') {
     const nw = Math.max(1, Math.round(w * Math.abs(l.scaleX))), nh = Math.max(1, Math.round(h * Math.abs(l.scaleY)));
-    canvas = l.kind === 'vector' ? cloneCanvas(baked, nw, nh) : resampleCanvas(canvas, nw, nh);
+    // vector o contenido ya procesado a más resolución (desgaste en texto ampliado): se reduce desde ahí
+    canvas = l.kind === 'vector' || baked.width > w * 1.01 ? cloneCanvas(baked, nw, nh) : resampleCanvas(canvas, nw, nh);
     patch = { scaleX: Math.sign(l.scaleX), scaleY: Math.sign(l.scaleY) };
   }
   const next: Partial<Layer> = {
