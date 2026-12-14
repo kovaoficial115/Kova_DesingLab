@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
+import { croppedMesh, decalBounds } from './decalcrop';
 import type { FreePrint, PrintZoneId, ZonePrint } from '../core/garment3d';
 import type { ZoneDef } from './zones';
 import { basisFor, basisForDir, type Basis } from './zones';
@@ -227,6 +228,9 @@ interface Placed {
   mat: FabricMaterial | null;
   uvs: P2[];
   decals: THREE.Mesh[];
+  /** textura de la calcomanía (se reutiliza mientras no cambie la imagen) y su clave */
+  tex?: THREE.Texture;
+  texKey?: string;
   item: Item;
 }
 
@@ -234,6 +238,7 @@ const imgIds = new WeakMap<object, number>();
 let imgCounter = 1;
 const imgId = (o: object) => { let v = imgIds.get(o); if (!v) imgIds.set(o, (v = imgCounter++)); return v; };
 const MAX_PROJECTORS = 10;
+const texKey = (it: Item) => `${imgId(it.image)}|${it.ink?.join() ?? ''}`;
 
 /** Aplica estampados a una prenda cargada y los retira sin dejar nada en la GPU. */
 export class PrintLayer {
@@ -291,8 +296,11 @@ export class PrintLayer {
       const sig = [dirKey(it.basis), it.f.cx, it.f.cy, it.f.w, it.f.h, it.f.angle, imgId(it.image), it.ink?.join() ?? '', zuv].join('|');
       let pl = this.placed.get(it.key);
       if (!pl || pl.sig !== sig) {
-        if (pl) this.dropDecals(pl);
-        pl = this.place(it, sig);
+        // al moverlo, la imagen es la misma: su textura se conserva (no se vuelve a subir a la GPU)
+        const reuse = pl?.tex && pl.texKey === texKey(it) ? pl.tex : undefined;
+        if (pl) this.dropDecals(pl, reuse);
+        pl = this.place(it, sig, reuse);
+        if (reuse && pl.tex !== reuse) reuse.dispose(); // pasó al atlas o ya no cae en la prenda
         this.placed.set(it.key, pl);
       } else pl.item = it;
       if (pl.mode === 'uv' && pl.mat) push(byMaterial, pl.mat, pl);
@@ -313,7 +321,7 @@ export class PrintLayer {
   }
 
   /** Decide cómo se aplica un estampado (atlas UV o calcomanía) y prepara lo necesario. */
-  private place(it: Item, sig: string): Placed {
+  private place(it: Item, sig: string, reuse?: THREE.Texture): Placed {
     const f = it.f, proj = this.projector(it.basis);
     const base = { sig, overflow: it.overflow, inkCm: [f.w * 100, f.h * 100] as [number, number], decals: [] as THREE.Mesh[], item: it };
     if (it.zone?.uv) {
@@ -339,9 +347,10 @@ export class PrintLayer {
     const sharp = c.ok && atlasFootprint(uvs, W, H) >= MIN_ATLAS_PX;
     if (c.ok && mat && sharp) return { ...base, mode: 'uv', mat, uvs };
     let reason = !c.ok ? c.reason : !mat ? 'El material no admite atlas.' : 'En el atlas UV se vería pixelado (zona pequeña).';
-    const decals = this.decal(it, samples);
+    const decals = this.decal(it, samples, reuse);
     if (!decals.length) reason = 'El estampado no cae sobre la prenda.';
-    return { ...base, mode: decals.length ? 'decal' : 'none', reason, mat: null, uvs: [], decals };
+    const tex = decals.length ? ((decals[0].material as THREE.MeshStandardMaterial).map ?? undefined) : undefined;
+    return { ...base, mode: decals.length ? 'decal' : 'none', reason, mat: null, uvs: [], decals, ...(tex ? { tex, texKey: texKey(it) } : {}) };
   }
 
   /** Material de tela de la cara tocada (los de accesorios no reciben estampado en el atlas). */
@@ -416,7 +425,7 @@ export class PrintLayer {
     this.painted.add(material);
   }
 
-  private decal(it: Item, samples: (Hit | null)[]): THREE.Mesh[] {
+  private decal(it: Item, samples: (Hit | null)[], reuse?: THREE.Texture): THREE.Mesh[] {
     const f = it.f, proj = this.projector(it.basis);
     const center = proj.sample(f.cx, f.cy) ?? samples.find(s => s) ?? null;
     if (!center) return [];
@@ -425,15 +434,18 @@ export class PrintLayer {
     const r = right.clone().multiplyScalar(c).addScaledVector(up, s);
     const u = up.clone().multiplyScalar(c).addScaledVector(right, -s);
     const orient = new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().makeBasis(r, u, toward));
-    const tex = new THREE.CanvasTexture(it.image as any);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    if (it.ink) {
-      // la calcomanía cubre solo la caja con tinta: la textura se recorta igual (flipY: v hacia arriba)
-      const [s0, t0, s1, t1] = it.ink;
-      tex.repeat.set(s1 - s0, t1 - t0);
-      tex.offset.set(s0, 1 - t1);
+    let tex = reuse;
+    if (!tex) {
+      tex = new THREE.CanvasTexture(it.image as any);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      if (it.ink) {
+        // la calcomanía cubre solo la caja con tinta: la textura se recorta igual (flipY: v hacia arriba)
+        const [s0, t0, s1, t1] = it.ink;
+        tex.repeat.set(s1 - s0, t1 - t0);
+        tex.offset.set(s0, 1 - t1);
+      }
+      tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     }
-    tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     const mat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 0.75, metalness: 0 });
     // profundidad: la de la tela visible bajo el estampado (las muestras son siempre la superficie
     // más cercana a quien mira), con margen; así cubre la curva hacia el costado sin alcanzar la
@@ -450,8 +462,13 @@ export class PrintLayer {
     }
     const size = new THREE.Vector3(f.w, f.h, depth);
     const out: THREE.Mesh[] = [];
+    const bounds = decalBounds(pos, orient, size);
     for (const mesh of proj.meshes) {
-      let geo: THREE.BufferGeometry = new DecalGeometry(mesh, pos, orient, size);
+      // solo los triángulos dentro de la caja de la calcomanía (el resto se recortaría entero)
+      const part = croppedMesh(mesh, bounds);
+      if (!part) continue;
+      let geo: THREE.BufferGeometry = new DecalGeometry(part, pos, orient, size);
+      part.geometry.dispose();
       // estampado libre: fuera las caras que no miran hacia donde se proyecta (saldrían estiradas
       // o en la cara de atrás al abarcar más profundidad)
       if (!it.zone) geo = facingOnly(geo, toward, 0.2);
@@ -462,11 +479,11 @@ export class PrintLayer {
       this.scene.add(d);
       out.push(d);
     }
-    if (!out.length) { tex.dispose(); mat.dispose(); }
+    if (!out.length) { if (tex !== reuse) tex.dispose(); mat.dispose(); }
     return out;
   }
 
-  private dropDecals(pl: Placed) {
+  private dropDecals(pl: Placed, keep?: THREE.Texture) {
     const maps = new Set<THREE.Texture>();
     for (const d of pl.decals) {
       this.scene.remove(d);
@@ -475,8 +492,9 @@ export class PrintLayer {
       if (m.map) maps.add(m.map);
       m.dispose();
     }
-    maps.forEach(t => t.dispose());
+    maps.forEach(t => t !== keep && t.dispose());
     pl.decals = [];
+    pl.tex = undefined;
   }
 
   /** Quita todo lo aplicado y devuelve los materiales a su estado original. */

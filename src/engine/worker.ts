@@ -5,6 +5,7 @@ import { halftone } from './halftone';
 import { colorKey, refineEdges, outline, underbase, cleanupAlpha, morphAlpha, featherAlpha, dominantColors, alphaStats, garmentKnockout } from './alpha';
 import ImageTracer from 'imagetracerjs';
 import { guidedMatte, quickSubject } from './matte';
+import { solidifyAlpha } from './solidAlpha';
 
 type Msg = { id: number; op: string; data?: Uint8ClampedArray; width: number; height: number; params: any };
 
@@ -25,6 +26,7 @@ self.onmessage = (e: MessageEvent<Msg>) => {
       case 'outline': out = outline(img, params); break;
       case 'underbase': out = underbase(img, params); break;
       case 'cleanup': cleanupAlpha(img, params); break;
+      case 'solidAlpha': result = solidifyAlpha(img, params); break;
       case 'morph': morphAlpha(img, params.r); break;
       case 'feather': featherAlpha(img, params.r); break;
       case 'guided': result = guidedMatte(img, params.r, params.eps, params.contrast); break;

@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Grid3x3, AlertTriangle, ZoomIn, Maximize2 } from 'lucide-react';
-import { Modal, Slider, Select, Seg, Check, ColorInput, CanvasPreview, NumberField } from '../components/controls';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Grid3x3, AlertTriangle } from 'lucide-react';
+import { Modal, Slider, Select, Seg, Check, ColorInput, NumberField } from '../components/controls';
+import { ZoomView, type ZoomRegion, type ZoomRender } from '../components/ZoomView';
 import { activeLayer, activeArtboard, docState, withBusy, toast, commit } from '../../core/store';
 import { bakedLayerCanvas } from '../../core/render';
 import { getImageData, canvasFromImageData, resampleCanvas, layerSize, createCanvas, ctx2d, cloneCanvas, hexToRgb, uid } from '../../core/util';
@@ -49,9 +50,10 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
   const [onlySel, setOnlySel] = useState(!!sel);
   const [output, setOutput] = useState<'replace' | 'new' | 'separate'>('new');
   const [base, setBase] = useState<HTMLCanvasElement | null>(null);
-  const [view, setView] = useState<'fit' | 'detail'>('fit');
-  const [detailPos, setDetailPos] = useState({ x: 0.5, y: 0.5 });
-  const [preview, setPreview] = useState<HTMLCanvasElement | null>(null);
+  /** parte de la imagen que se ve y su escala (px físicos de pantalla por px de imagen) */
+  const [need, setNeed] = useState<{ r: ZoomRegion; k: number } | null>(null);
+  const [preview, setPreview] = useState<ZoomRender | null>(null);
+  const onNeed = useCallback((r: ZoomRegion, k: number) => setNeed(n => (n && n.k === k && n.r.x === r.x && n.r.y === r.y && n.r.w === r.w && n.r.h === r.h ? n : { r, k })), []);
   const [computing, setComputing] = useState(false);
   const reqId = useRef(0);
   const up = (patch: Partial<UIParams>) => setP(x => ({ ...x, ...patch }));
@@ -82,20 +84,15 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
     return a;
   }, [base, onlySel]);
 
-  // región de la vista previa
+  // región de la vista previa: solo lo visible, a la escala de la pantalla (los puntos se ven como
+  // saldrán). Reducida, la trama se calcula con la celda también reducida, pero nunca por debajo de
+  // ~8 px: con menos los puntos ya no se dibujan redondos y se vería un tejido que no existe.
   const region = useMemo(() => {
-    if (!base) return null;
-    if (view === 'fit') {
-      const MAX = 1400;
-      let down = base.width * base.height > MAX * MAX ? Math.sqrt((MAX * MAX) / (base.width * base.height)) : 1;
-      // la trama se calcula a la escala reducida: con celdas de menos de ~8 px los puntos ya no se
-      // pueden dibujar redondos y la vista previa muestra un tejido que el resultado real no tiene
-      down = Math.min(1, Math.max(down, MIN_PREVIEW_CELL / cell));
-      return { x: 0, y: 0, w: base.width, h: base.height, down };
-    }
-    const W = Math.min(base.width, 560), H = Math.min(base.height, 420);
-    return { x: Math.round(Math.max(0, Math.min(base.width - W, detailPos.x * base.width - W / 2))), y: Math.round(Math.max(0, Math.min(base.height - H, detailPos.y * base.height - H / 2))), w: W, h: H, down: 1 };
-  }, [base, view, detailPos, cell]);
+    if (!base || !need) return null;
+    const { r, k } = need;
+    const down = Math.min(1, Math.max(k, MIN_PREVIEW_CELL / cell));
+    return { ...r, down, shown: Math.min(1, k) };
+  }, [base, need, cell]);
 
   useEffect(() => {
     if (!base || !region) return;
@@ -103,10 +100,10 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
     const t = setTimeout(async () => {
       setComputing(true);
       // para la vista completa de imágenes grandes se reduce también la celda → mismo aspecto visual
-      let src = base;
-      if (region.down < 1) src = resampleCanvas(base, base.width * region.down, base.height * region.down);
-      const c = createCanvas(region.w * region.down, region.h * region.down);
-      ctx2d(c).drawImage(src, -region.x * region.down, -region.y * region.down);
+      // recorte a tamaño real y, si hace falta, reducción por pasos (sin moiré)
+      let c = createCanvas(region.w, region.h);
+      ctx2d(c).drawImage(base, -region.x, -region.y);
+      if (region.down < 1) c = resampleCanvas(c, Math.max(1, region.w * region.down), Math.max(1, region.h * region.down));
       const img = getImageData(c);
       const params = toEngine(p, ppi * region.down);
       if (p.mode === 'cmyk' && hasIcc()) params.cmykPlanes = rgbaToCmyk(img.data);
@@ -116,7 +113,7 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
         for (let j = 0; j < selMask.length; j++) sd.data[j * 4 + 3] = selMask[j];
         ctx2d(sc).putImageData(sd, 0, 0);
         const sc2 = createCanvas(c.width, c.height);
-        ctx2d(sc2).drawImage(sc, -region.x * region.down, -region.y * region.down, base.width * region.down, base.height * region.down);
+        ctx2d(sc2).drawImage(sc, region.x, region.y, region.w, region.h, 0, 0, c.width, c.height);
         const d = getImageData(sc2).data;
         const a = new Uint8ClampedArray(c.width * c.height);
         for (let j = 0; j < a.length; j++) a[j] = d[j * 4 + 3];
@@ -125,7 +122,11 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
       try {
         const r = await runOp('halftone', img, params);
         if (id !== reqId.current) return;
-        setPreview(canvasFromImageData(r.image!));
+        let out = canvasFromImageData(r.image!);
+        // calculada más grande de lo que se ve: se reduce aquí por pasos (el navegador haría moiré)
+        const want = region.w * region.shown;
+        if (want < out.width * 0.98) out = resampleCanvas(out, Math.max(1, want), Math.max(1, region.h * region.shown));
+        setPreview({ canvas: out, x: region.x, y: region.y, w: region.w, h: region.h });
       } finally { if (id === reqId.current) setComputing(false); }
     }, 180);
     return () => clearTimeout(t);
@@ -194,23 +195,8 @@ export function HalftoneDialog({ onClose }: { onClose: () => void }) {
       </>}>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 14, minHeight: 0, height: '100%' }}>
         <div className="col" style={{ minHeight: 0 }}>
-          <div className="row">
-            <Seg value={view} onChange={setView} options={[{ value: 'fit', label: <><Maximize2 size={12} />Completo</> }, { value: 'detail', label: <><ZoomIn size={12} />Detalle 1:1</> }]} />
-            {view === 'fit' && <span className="tiny muted">Clic en la imagen para ver ese punto a 1:1</span>}
-            <div className="grow" />
-            {computing && <><div className="spinner" /><span className="tiny muted">Calculando…</span></>}
-          </div>
-          <div className="preview-box checker" style={{ flex: 1, minHeight: 360, cursor: view === 'fit' ? 'zoom-in' : 'default' }}
-            onClick={e => {
-              if (view !== 'fit') return;
-              const cv = (e.currentTarget as HTMLElement).querySelector('canvas');
-              if (!cv) return;
-              const r = cv.getBoundingClientRect();
-              setDetailPos({ x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
-              setView('detail');
-            }}>
-            <CanvasPreview canvas={preview} style={{ width: '100%', height: '100%' }} pixelated={view === 'detail'} />
-          </div>
+          <ZoomView width={base?.width ?? 0} height={base?.height ?? 0} render={preview} busy={computing} style={{ flex: 1, minHeight: 360 }}
+            onNeed={onNeed} />
         </div>
         <div className="col" style={{ overflowY: 'auto', paddingRight: 4, gap: 10 }}>
           <div className="section-title">Ajustes preestablecidos</div>

@@ -145,3 +145,5 @@ El procesamiento pesado se ejecuta en Web Workers para no bloquear la interfaz.
 ## Créditos
 
 - Camiseta de ejemplo del Estudio 3D: «T-Shirt Low Poly» de [Chirag.Vijay](https://sketchfab.com/Chirag.Vijay), [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/), simplificada para KOVA.
+- Sudadera del Estudio 3D: «Hoodie» de [yogaminggames](https://sketchfab.com/yogaminggames), [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) ([fuente](https://sketchfab.com/3d-models/hoodie-2c674228f1e946b5b8f508f8f818e130)), simplificada y con UV nuevas para KOVA.
+- Chaqueta del Estudio 3D: «Red zip-up hooded jacket» de [annasibnumer](https://sketchfab.com/annasibnumer), [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) ([fuente](https://sketchfab.com/3d-models/red-zip-up-hooded-jacket-2e6b9ec6dda241a880d30dc44102e77d)), simplificada y con UV generadas para KOVA.

@@ -61,6 +61,11 @@ Los modelos comprados o sin permiso de redistribución nunca se añaden al repos
 
 La camiseta de ejemplo (`public/garments/camiseta-basica.glb`) es «T-Shirt Low Poly» de [Chirag.Vijay](https://sketchfab.com/Chirag.Vijay), con licencia [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/) ([fuente](https://sketchfab.com/3d-models/t-shirt-low-poly-3e4b13a502884acfbd79cee0f9cd8876)). Se ha simplificado y comprimido para KOVA.
 
+También se incluyen, con la misma licencia y simplificadas a menos de 45.000 triángulos con UV nuevas generadas con xatlas (las originales se solapaban o no existían):
+
+- `sudadera-capucha.glb`: «Hoodie» de [yogaminggames](https://sketchfab.com/yogaminggames) ([fuente](https://sketchfab.com/3d-models/hoodie-2c674228f1e946b5b8f508f8f818e130)).
+- `chaqueta-cremallera.glb`: «Red zip-up hooded jacket» de [annasibnumer](https://sketchfab.com/annasibnumer) ([fuente](https://sketchfab.com/3d-models/red-zip-up-hooded-jacket-2e6b9ec6dda241a880d30dc44102e77d)).
+
 ## `garment.json`
 
 Archivo opcional junto al `.glb` (impórtalos juntos). Corrige lo que el modelo no trae. Todas las claves son opcionales salvo las que la validación pida.

@@ -687,3 +687,15 @@ button.chip.on { background: var(--accent-soft); color: var(--accent); border-co
 .distress-styles .chip:hover:not(:disabled) { border-color: var(--accent-line); color: var(--text); }
 .distress-card { border: 1px solid var(--border-2); border-radius: 6px; padding: 4px 6px; background: var(--panel-2); }
 .distress-card.off { opacity: .6; }
+.studio-builtins { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--border); }
+.studio-empty .studio-builtins { border-top: 0; align-items: stretch; width: 100%; }
+.studio-stage.drop-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.artboard-row[draggable="true"] { cursor: grab; }
+.artboard-row[draggable="true"]:active { cursor: grabbing; }
+.zoom-view { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.zoom-view-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: var(--radius); border: 1px solid var(--border); touch-action: none; outline: none; }
+.zoom-view-stage:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.zoom-view-stage canvas { position: absolute; inset: 0; }
+.zoom-view-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.zoom-view-pct { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoom-view-hint { margin-left: auto; }

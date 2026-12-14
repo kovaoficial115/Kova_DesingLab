@@ -1,0 +1,16 @@
+{
+  "id": "chaqueta-cremallera",
+  "name": "Chaqueta con cremallera",
+  "category": "hoodie",
+  "unitScale": 0.75,
+  "fabric": "fleece",
+  "printableMeshes": [],
+  "accessoryMeshes": [],
+  "zones": {},
+  "license": {
+    "name": "CC-BY-4.0",
+    "author": "annasibnumer",
+    "source": "https://sketchfab.com/3d-models/red-zip-up-hooded-jacket-2e6b9ec6dda241a880d30dc44102e77d",
+    "redistributable": true
+  }
+}

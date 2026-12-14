@@ -64,11 +64,19 @@ export class Projector {
     this.gh = Math.max(1, Math.ceil((maxY - minY) / cell) + 1);
     // dos pasadas: contar y llenar (sin arrays dinámicos por celda)
     const count = new Uint32Array(this.gw * this.gh);
+    // rango de celdas de cada triángulo, calculado una vez (sin arrays temporales: 50.000 caras)
+    const span = new Uint32Array(total * 4), T = this.tri;
+    for (let i = 0; i < total; i++) {
+      const o = i * 9, ax = T[o], bx = T[o + 3], cx = T[o + 6], ay = T[o + 1], by = T[o + 4], cy = T[o + 7];
+      span[i * 4] = this.cx(ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx));
+      span[i * 4 + 1] = this.cx(ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx));
+      span[i * 4 + 2] = this.cy(ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy));
+      span[i * 4 + 3] = this.cy(ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy));
+    }
     const each = (fn: (c: number, t: number) => void) => {
       for (let i = 0; i < total; i++) {
-        const o = i * 9, xs = [this.tri[o], this.tri[o + 3], this.tri[o + 6]], ys = [this.tri[o + 1], this.tri[o + 4], this.tri[o + 7]];
-        const cx0 = this.cx(Math.min(...xs)), cx1 = this.cx(Math.max(...xs)), cy0 = this.cy(Math.min(...ys)), cy1 = this.cy(Math.max(...ys));
-        for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) fn(cy * this.gw + cx, i);
+        const k = i * 4, x0 = span[k], x1 = span[k + 1], y1 = span[k + 3];
+        for (let cy = span[k + 2]; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) fn(cy * this.gw + cx, i);
       }
     };
     each(c => count[c]++);

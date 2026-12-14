@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Layers, Printer, CheckCircle2, AlertTriangle, XCircle, Info, Download, Droplets } from 'lucide-react';
+import { Layers, Printer, CheckCircle2, AlertTriangle, XCircle, Info, Download, Droplets, Eraser } from 'lucide-react';
 import { Modal, Slider, Seg, Check, ColorInput, CanvasPreview, Select } from '../components/controls';
 import { activeDoc, activeArtboard, docState, withBusy, toast, commit, set, activeLayer } from '../../core/store';
 import { renderArtboard } from '../../core/render';
@@ -13,6 +13,7 @@ import { pngSetDpi, encodeTiff } from '../../io/binary';
 import { ppiStatus } from '../panels/PropertiesPanel';
 import * as A from '../../core/actions';
 import type { Artboard } from '../../core/types';
+import { removeSemiTransparency, semiStats, type SolidMode } from '../../core/dtfSolid';
 
 async function composite(ab: Artboard, maxSide?: number) {
   const s = docState()!;
@@ -196,7 +197,8 @@ export function SeparationsDialog({ onClose }: { onClose: () => void }) {
 
 // ---------- Preflight ----------
 type Level = 'ok' | 'warn' | 'error' | 'info';
-interface CheckItem { level: Level; title: string; detail: string; fix?: { label: string; run: () => void } }
+interface CheckFix { label: string; run: () => void | Promise<unknown> }
+interface CheckItem { level: Level; title: string; detail: string; fix?: CheckFix; fix2?: CheckFix }
 
 export function PreflightDialog({ onClose }: { onClose: () => void }) {
   const doc = activeDoc()!;
@@ -205,6 +207,19 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
   const [checks, setChecks] = useState<CheckItem[] | null>(null);
   const [thumb, setThumb] = useState<HTMLCanvasElement | null>(null);
   const [minPpi, setMinPpi] = useState(200);
+  const [solidMode, setSolidMode] = useState<SolidMode>('smart');
+  const [lpi, setLpi] = useState(35);
+  const [semiPct, setSemiPct] = useState<number | null>(null);
+  /** quita todas las semitransparencias de la mesa (sobre el compuesto) y vuelve a comprobar */
+  const solidify = () => withBusy('Quitando semitransparencias…', async () => {
+    try {
+      const r = await removeSemiTransparency(ab.id, { mode: solidMode, lpi });
+      if (!r) { toast('Esta mesa no tiene semitransparencias.', 'ok'); return; }
+      const pct = (n: number) => ((n / r.total) * 100).toFixed(1);
+      toast(`Semitransparencias quitadas (${pct(r.semiBefore)} % de los píxeles${r.dotted ? `; ${pct(r.dotted)} % pasó a trama` : ''}). Capa «DTF · sin semitransparencias» creada; las ${r.hidden} originales quedan ocultas.`, 'ok');
+      if (r.shared.length) toast(`Atención: ${r.shared.slice(0, 3).map(n => `«${n}»`).join(', ')}${r.shared.length > 3 ? '…' : ''} también se veía en otra mesa y ahora está oculta.`, 'warn');
+    } catch (e: any) { toast(e?.message || String(e), 'error'); }
+  });
 
   const run = async () => {
     setChecks(null);
@@ -233,12 +248,16 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
     const { canvas } = await composite(ab, 1600);
     setThumb(cloneCanvas(canvas));
     const img = getImageData(canvas);
-    const st = (await runOp('stats', img)).result;
+    // la transparencia se mide a la resolución de impresión: al reducir, los bordes nítidos se
+    // suavizan y parecerían semitransparentes (mesas enormes: se mide sobre la vista reducida)
+    const st = ab.w * ab.h <= 50e6 ? await semiStats(ab) : (await runOp('stats', img)).result;
     const transpPct = (st.transparent / st.total) * 100, semiPct = (st.semi / st.total) * 100;
+    setSemiPct(semiPct);
     if (st.transparent === 0 && !ab.background) out.push({ level: 'warn', title: 'Sin transparencia', detail: 'Toda la superficie es opaca: se imprimirá un rectángulo completo. ¿Falta eliminar el fondo?', fix: { label: 'Eliminar fondo…', run: () => set({ dialog: { type: 'bg-remove' } }) } });
     else out.push({ level: 'ok', title: `Transparencia correcta (${transpPct.toFixed(0)}% transparente)`, detail: 'El PNG conservará el canal alfa.' });
-    if (semiPct > 0.5) out.push({ level: semiPct > 5 ? 'warn' : 'info', title: `${semiPct.toFixed(1)}% de píxeles semitransparentes`, detail: 'El DTF no reproduce bien la opacidad parcial: el blanco de base sale irregular. Convierte sombras y degradados en semitonos o limpia el alfa.',
-      fix: { label: 'Semitonos…', run: () => set({ dialog: { type: 'halftone' } }) } });
+    if (st.semi > 0) out.push({ level: semiPct > 5 ? 'warn' : 'info', title: `${semiPct < 0.1 ? '<0,1' : semiPct.toFixed(1)}% de píxeles semitransparentes`, detail: 'El DTF no reproduce bien la opacidad parcial: el blanco de base sale irregular. «Quitar todas» deja cada píxel 100 % opaco o 100 % transparente (ajustes a la izquierda).',
+      fix: { label: 'Quitar todas', run: solidify }, fix2: { label: 'Semitonos…', run: () => set({ dialog: { type: 'halftone' } }) } });
+    else if (st.transparent > 0) out.push({ level: 'ok', title: 'Sin semitransparencias', detail: 'Cada píxel es 100 % opaco o 100 % transparente.' });
     const tac = tacReport(img.data, cmsState.formula.tac);
     if (tac.overPct > 2) out.push({ level: 'info', title: `Cobertura de tinta alta (máx. ${tac.max.toFixed(0)}%)`, detail: `${tac.overPct.toFixed(1)}% supera el TAC de ${cmsState.formula.tac}%. Puede alargar el secado del film.` });
     const thin = inAb.filter(l => l.kind === 'text' && l.text && l.text.fontSize < ab.dpi * 0.08);
@@ -258,10 +277,21 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
         <button className="btn primary" onClick={() => { A.setActiveArtboard(ab.id); set({ dialog: { type: 'export', props: { quick: 'png' } } }); }}><Download size={13} />Exportar PNG DTF</button>
       </>}>
       <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: 14, height: '100%', minHeight: 0 }}>
-        <div className="col">
+        <div className="col" style={{ overflowY: 'auto', minHeight: 0 }}>
           {doc.state.artboards.length > 1 && <Select value={abId} onChange={setAbId} options={doc.state.artboards.map(a => ({ value: a.id, label: a.name }))} />}
           <CanvasPreview canvas={thumb} className="preview-box checker" style={{ height: 320 }} />
           <Slider label="Resolución efectiva mínima" value={minPpi} min={100} max={300} step={10} suffix="ppp" onChange={setMinPpi} />
+          <div className="section-title">Semitransparencias</div>
+          <Seg full value={solidMode} onChange={setSolidMode} options={[
+            { value: 'smart', label: 'Automático', title: 'Bordes nítidos y sombras o degradados convertidos en trama de puntos sólidos' },
+            { value: 'cut', label: 'Corte al 50 %', title: 'Lo que pasa de la mitad de opacidad queda sólido; el resto desaparece' },
+          ]} />
+          {solidMode === 'smart' && <Slider label="Trama de sombras y degradados" value={lpi} min={20} max={60} suffix="LPI" onChange={setLpi} hint="Para DTF, 30–40 LPI a 300 ppp" />}
+          <div className="tiny muted">{solidMode === 'smart'
+            ? 'Los bordes suavizados se cortan limpios (la forma no cambia) y las zonas amplias semitransparentes se convierten en puntos sólidos con la misma intensidad, en vez de desaparecer.'
+            : 'Corte simple: ideal para arte con bordes nítidos. Las sombras suaves por debajo del 50 % desaparecen.'}
+            {' '}Se crea una capa nueva; las originales quedan ocultas y se puede deshacer.</div>
+          <button className="btn sm" disabled={!semiPct} onClick={async () => { await solidify(); setTimeout(run, 350); }}><Eraser size={13} />Quitar todas las semitransparencias</button>
         </div>
         <div className="col" style={{ overflowY: 'auto', gap: 6 }}>
           {!checks && <div className="row"><div className="spinner" />Analizando…</div>}
@@ -272,7 +302,8 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
                 <div className="small" style={{ fontWeight: 600 }}>{c.title}</div>
                 <div className="tiny muted">{c.detail}</div>
               </div>
-              {c.fix && <button className="btn sm" onClick={() => { c.fix!.run(); setTimeout(run, 350); }}>{c.fix.label}</button>}
+              {c.fix2 && <button className="btn sm" onClick={() => c.fix2!.run()}>{c.fix2.label}</button>}
+              {c.fix && <button className="btn sm" onClick={async () => { await c.fix!.run(); setTimeout(run, 350); }}>{c.fix.label}</button>}
             </div>
           ))}
         </div>

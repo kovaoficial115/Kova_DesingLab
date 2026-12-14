@@ -15,6 +15,7 @@ import { FrameGovernor, basePixelRatio, qualityScale, type QualityMode } from '.
 import type { FreePrint, PrintZoneId, ZonePrint } from '../core/garment3d';
 import type { Guide } from './placement';
 import { OffscreenRenderer, RenderMemoryError, resolveRenderSize, smallerSize, fitDistance, boxCorners, encodePng, recordTurntable, type RenderLimits } from './render';
+import { raycastMeshes } from './decalcrop';
 
 export type ExportView = ViewPreset | 'current';
 export interface ImageExport { size: number; view: ExportView; background: string | null }
@@ -366,6 +367,12 @@ export class GarmentViewer {
     return this.surfaceAt(r.left + r.width / 2, r.top + r.height * 0.42);
   }
 
+  /** Punto de la prenda bajo un punto de la pantalla (soltar una mesa de trabajo arrastrada), o null. */
+  hitAt(clientX: number, clientY: number): { anchor: [number, number, number]; dir: [number, number, number] } | null {
+    const h = this.surfaceAt(clientX, clientY);
+    return h ? { anchor: h.anchor, dir: h.dir } : null;
+  }
+
   /** Ancla de un estampado libre desplazado `dx`, `dy` cm en su plano (x a la derecha, y hacia abajo), sobre la tela. */
   nudgeFree(p: FreePrint, dxCm: number, dyCm: number): [number, number, number] | null {
     const layer = this.printLayer;
@@ -382,9 +389,9 @@ export class GarmentViewer {
     if (!layer) return null;
     const r = this.canvas.getBoundingClientRect();
     this.ray.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), this.camera);
-    const hit = this.ray.intersectObjects(layer.meshes, false)[0];
-    if (!hit?.face) return null;
-    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    const hit = raycastMeshes(layer.meshes, this.ray.ray);
+    if (!hit) return null;
+    const n = hit.normal.clone();
     // las prendas suelen ser de una cara doble: la normal útil es la que mira a la cámara
     if (n.dot(this.ray.ray.direction) > 0) n.negate();
     // si la tela mira a la cámara, se proyecta desde el punto de vista (lo que se ve es lo que se
@@ -508,7 +515,7 @@ export class GarmentViewer {
     if (!this.printLayer) return null;
     const ray = this.rayAt(e);
     // punto de la tela bajo el puntero: sirve para tocar un estampado visto de lado (manga, costado)
-    const surf = this.ray.intersectObjects(this.printLayer.meshes, false)[0]?.point ?? null;
+    const surf = raycastMeshes(this.printLayer.meshes, ray)?.point ?? null;
     const inside = (f: PrintFrame, basis: Basis, v: THREE.Vector3) => {
       const c = Math.cos(-f.angle), sn = Math.sin(-f.angle), dx = v.dot(basis.right) - f.cx, dy = v.dot(basis.up) - f.cy;
       return Math.abs(dx * c - dy * sn) <= f.w / 2 + 0.01 && Math.abs(dx * sn + dy * c) <= f.h / 2 + 0.01;

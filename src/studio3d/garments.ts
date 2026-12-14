@@ -50,18 +50,25 @@ export async function addGarment(glb: Blob, config: GarmentConfig, report: Valid
   return toEntry(a)!;
 }
 
-/**
- * Prenda de ejemplo incluida con la app (public/garments): «T-Shirt Low Poly» de Chirag.Vijay,
- * CC-BY-4.0, simplificada para KOVA. Pasa por la misma validación que cualquier importación.
- */
-export async function addSampleGarment(): Promise<GarmentEntry> {
+/** Prendas incluidas con la app (public/garments), todas CC-BY-4.0 y simplificadas para KOVA. Pasan
+ *  por la misma validación que cualquier importación. */
+export const BUILTIN_GARMENTS = [
+  { file: 'camiseta-basica', name: 'Camiseta básica', credit: '«T-Shirt Low Poly» de Chirag.Vijay' },
+  { file: 'sudadera-capucha', name: 'Sudadera con capucha', credit: '«Hoodie» de yogaminggames' },
+  { file: 'chaqueta-cremallera', name: 'Chaqueta con cremallera', credit: '«Red zip-up hooded jacket» de annasibnumer' },
+] as const;
+export type BuiltinGarment = (typeof BUILTIN_GARMENTS)[number];
+
+export async function addBuiltinGarment(b: BuiltinGarment = BUILTIN_GARMENTS[0]): Promise<GarmentEntry> {
   const base = new URL('garments/', document.baseURI);
-  const [glbRes, cfgRes] = await Promise.all([fetch(new URL('camiseta-basica.glb', base)), fetch(new URL('camiseta-basica.garment.json', base))]);
-  if (!glbRes.ok || !cfgRes.ok) throw new Error('No se pudo descargar la prenda de ejemplo.');
+  const [glbRes, cfgRes] = await Promise.all([fetch(new URL(`${b.file}.glb`, base)), fetch(new URL(`${b.file}.garment.json`, base))]);
+  if (!glbRes.ok || !cfgRes.ok) throw new Error(`No se pudo descargar «${b.name}».`);
   const glb = await glbRes.blob();
-  const { config } = parseConfig(await cfgRes.json(), 'camiseta-basica.glb');
+  const { config } = parseConfig(await cfgRes.json(), `${b.file}.glb`);
   return addGarment(glb, config, await inspectGarment(glb, config));
 }
+/** Compatibilidad: la camiseta de ejemplo. */
+export const addSampleGarment = () => addBuiltinGarment(BUILTIN_GARMENTS[0]);
 
 /** Quita la prenda; el GLB se borra si ninguna otra prenda lo usa. */
 export async function removeGarment(e: GarmentEntry) {

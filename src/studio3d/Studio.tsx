@@ -8,7 +8,7 @@ import { useStore, set, get, toast } from '../core/store';
 import { KovaK, BrandIcon } from '../ui/components/Brand';
 import { Seg, ColorInput, Select, Slider, Check, NumberField } from '../ui/components/controls';
 import { GarmentViewer, VIEW_LABELS, LIGHT_LABELS, type ViewPreset, type LightPreset, type PrintInteraction, type FreeInteraction } from './viewer';
-import { listGarments, removeGarment, garmentModel, updateGarmentConfig, addSampleGarment, type GarmentEntry } from './garments';
+import { listGarments, removeGarment, garmentModel, updateGarmentConfig, addBuiltinGarment, BUILTIN_GARMENTS, type BuiltinGarment, type GarmentEntry } from './garments';
 import { ImportGarmentDialog } from './ImportGarmentDialog';
 import { ExportRenderDialog } from './ExportRenderDialog';
 import { GARMENT3D_SCHEMA, MAX_FREE_PRINTS, type FreePrint, type Garment3DData, type PrintZoneId, type ZonePrint } from '../core/garment3d';
@@ -118,6 +118,9 @@ const SHORTCUTS: [string, string][] = [
 
 const CAT: Record<string, string> = { tshirt: 'Camiseta', hoodie: 'Hoodie', sport: 'Deportiva', crop: 'Crop', longsleeve: 'Manga larga', other: 'Prenda' };
 
+/** tipo de datos al arrastrar una mesa de trabajo desde la lista hasta el visor */
+const AB_DRAG = 'application/x-kova-artboard';
+
 /** Estudio 3D: biblioteca de prendas, visor y escena. El arte sigue saliendo del editor 2D. */
 export function Studio() {
   const doc = useStore(s => s.docs.find(d => d.id === s.activeDocId));
@@ -132,7 +135,9 @@ export function Studio() {
   const [lost, setLost] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [addingSample, setAddingSample] = useState(false);
+  const [addingSample, setAddingSample] = useState<string | null>(null);
+  /** se está arrastrando una mesa de trabajo sobre el visor (para soltarla en la prenda) */
+  const [dropOver, setDropOver] = useState(false);
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, PrintResult>>({});
   const [activeZone, setActiveZone] = useState<PrintZoneId | null>(null);
@@ -590,6 +595,28 @@ export function Studio() {
 
   const hist = doc ? history.current.get(doc.id) : undefined;
   const lic = current?.license ?? current?.config.license;
+  const addBuiltin = async (b: BuiltinGarment) => {
+    setAddingSample(b.file);
+    try { const g = await addBuiltinGarment(b); await refresh(); select(g); }
+    catch (e: any) { toast(e?.message || String(e), 'error'); }
+    finally { setAddingSample(null); }
+  };
+  /** Prendas incluidas que aún no están en la biblioteca (se añaden con un clic). */
+  const builtinList = (empty: boolean) => {
+    const have = new Set((garments ?? []).map(g => g.config.id));
+    const left = BUILTIN_GARMENTS.filter(b => !have.has(b.file));
+    if (!left.length) return null;
+    return (
+      <div className="studio-builtins">
+        <span className="tiny muted">{empty ? 'Empieza con una prenda incluida:' : 'Prendas incluidas'}</span>
+        {left.map(b => (
+          <button key={b.file} className={'btn sm' + (empty ? ' primary' : '')} disabled={!!addingSample} title={`${b.credit} · CC-BY-4.0`} onClick={() => addBuiltin(b)}>
+            {addingSample === b.file ? <Loader2 size={12} className="spin" /> : <Plus size={12} />}{b.name}
+          </button>
+        ))}
+      </div>
+    );
+  };
   return (
     <div className="studio">
       <header className="studio-bar">
@@ -618,12 +645,7 @@ export function Studio() {
                 <BrandIcon name="orbit" size={40} style={{ color: 'var(--accent)' }} />
                 <span className="small">Aún no hay prendas.</span>
                 <span className="tiny muted">Importa un GLB de Blender, Sketchfab o CGTrader. Se valida antes de guardarlo.</span>
-                <button className="btn primary sm" disabled={addingSample} onClick={async () => {
-                  setAddingSample(true);
-                  try { const g = await addSampleGarment(); await refresh(); select(g); }
-                  catch (e: any) { toast(e?.message || String(e), 'error'); }
-                  finally { setAddingSample(false); }
-                }}>{addingSample ? <Loader2 size={12} className="spin" /> : <Box size={12} />}Usar camiseta de ejemplo</button>
+                {builtinList(true)}
                 <button className="btn sm" onClick={() => setImporting(true)}><Plus size={12} />Importar prenda</button>
               </div>
             ) : garments.map(g => (
@@ -637,10 +659,22 @@ export function Studio() {
                 <button className="icon-btn sm" title="Quitar de la biblioteca" aria-label={`Quitar ${g.config.name}`} onClick={e => { e.stopPropagation(); remove(g); }}><Trash2 size={12} /></button>
               </div>
             ))}
+            {garments && garments.length > 0 && builtinList(false)}
           </div>
         </aside>}
 
-        <section className="studio-stage" aria-label="Visor 3D">
+        <section className={'studio-stage' + (dropOver ? ' drop-over' : '')} aria-label="Visor 3D"
+          onDragOver={e => { if (!loadedId || !e.dataTransfer.types.includes(AB_DRAG)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dropOver) setDropOver(true); }}
+          onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false); }}
+          onDrop={e => {
+            const abId = e.dataTransfer.getData(AB_DRAG);
+            setDropOver(false);
+            if (!abId || !loadedId) return;
+            e.preventDefault();
+            const h = viewer.current?.hitAt(e.clientX, e.clientY);
+            if (!h) { toast('Suelta la mesa sobre la prenda.', 'warn'); return; }
+            addFree(abId, h.anchor, h.dir);
+          }}>
           <div ref={stageRef} className="studio-viewport" />
           {!current && garments?.length === 0 && <div className="studio-overlay"><span className="small muted">Importa una prenda para verla en 3D</span></div>}
           {loading && <div className="studio-overlay"><Loader2 size={18} className="spin" /><span className="small">Cargando prenda…</span></div>}
@@ -657,6 +691,7 @@ export function Studio() {
             </div>
           )}
           {placing && <div className="studio-hint card" role="status">Haz clic sobre la prenda donde quieras el estampado · Esc cancela</div>}
+          {dropOver && <div className="studio-hint card" role="status">Suelta sobre la prenda donde quieras el estampado</div>}
           {showKeys && (
             <div className="studio-keys card" role="dialog" aria-label="Atajos del Estudio 3D">
               <div className="row"><b className="small grow">Atajos del Estudio 3D</b><button className="icon-btn sm" aria-label="Cerrar" onClick={() => setShowKeys(false)}>×</button></div>
@@ -789,12 +824,14 @@ export function Studio() {
                   </div>
                 )}
                 <div className="section-title">Mesas de trabajo</div>
-                <div className="tiny muted">Cada mesa es independiente (su tamaño, capas y arte) y alimenta los estampados que la usan: al editarla en 2D, la prenda se actualiza.</div>
+                <div className="tiny muted">Cada mesa es independiente (su tamaño, capas y arte) y alimenta los estampados que la usan: al editarla en 2D, la prenda se actualiza. Arrastra una mesa a la prenda para estamparla justo ahí.</div>
                 <div className="col" style={{ gap: 2 }}>
                   {doc.state.artboards.map(ab => {
                     const uses = (freePrints ?? []).filter(p => p.artboardId === ab.id).length + Object.values(zones ?? {}).filter(z => z?.artboardId === ab.id).length;
                     return (
-                      <div key={ab.id} className="row artboard-row" style={{ gap: 4 }}>
+                      <div key={ab.id} className="row artboard-row" style={{ gap: 4 }} draggable={!!loadedId && renaming !== ab.id}
+                        title={loadedId ? 'Arrástrala a la prenda para estamparla ahí' : undefined}
+                        onDragStart={e => { e.dataTransfer.setData(AB_DRAG, ab.id); e.dataTransfer.effectAllowed = 'copy'; }}>
                         <Frame size={12} style={{ flex: 'none', color: 'var(--muted)' }} />
                         {renaming === ab.id
                           ? <input className="input grow" autoFocus defaultValue={ab.name} aria-label="Nombre de la mesa"

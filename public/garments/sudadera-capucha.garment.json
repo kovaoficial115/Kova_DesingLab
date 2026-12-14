@@ -1,0 +1,16 @@
+{
+  "id": "sudadera-capucha",
+  "name": "Sudadera con capucha",
+  "category": "hoodie",
+  "unitScale": 1,
+  "fabric": "fleece",
+  "printableMeshes": [],
+  "accessoryMeshes": [],
+  "zones": {},
+  "license": {
+    "name": "CC-BY-4.0",
+    "author": "yogaminggames",
+    "source": "https://sketchfab.com/3d-models/hoodie-2c674228f1e946b5b8f508f8f818e130",
+    "redistributable": true
+  }
+}
