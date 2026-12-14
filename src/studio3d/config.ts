@@ -47,7 +47,12 @@ export interface GarmentConfig {
   useBaseColorMap?: boolean;
   /** tela por defecto de esta prenda */
   fabric?: FabricPreset;
+  /** cómo se aplican los estampados: 'projection' (calcomanía, fluida; por defecto) o 'atlas'
+   *  (pintados en el atlas UV del tejido, más lento al moverlos). Las zonas con `uv` fijo usan siempre el atlas. */
+  printMode?: PrintMethod;
 }
+export type PrintMethod = 'projection' | 'atlas';
+export const printMethodOf = (c: Pick<GarmentConfig, 'printMode'>): PrintMethod => c.printMode ?? 'projection';
 
 /** Tela habitual de cada categoría. */
 export const CATEGORY_FABRIC: Record<GarmentConfig['category'], FabricPreset> = {
@@ -105,6 +110,7 @@ export function parseConfig(raw: unknown, fallbackName: string): { config: Garme
     } else errors.push(`Zona «${z}» inválida: sizeCm es [ancho, alto] en cm; view, centerCm [x, y] en cm y uv [u0,v0,u1,v1] entre 0 y 1 son opcionales.`);
   }
   if (r.fabric !== undefined && !isPreset(r.fabric)) errors.push('fabric debe ser cotton, fleece o polyester.');
+  if (r.printMode !== undefined && r.printMode !== 'atlas' && r.printMode !== 'projection') errors.push('printMode debe ser projection o atlas.');
   const unitScale = typeof r.unitScale === 'number' && r.unitScale > 0 ? r.unitScale : base.unitScale;
   if (r.unitScale !== undefined && unitScale !== r.unitScale) errors.push('unitScale debe ser un número mayor que 0.');
   const lic = r.license && typeof r.license.name === 'string'
@@ -123,6 +129,7 @@ export function parseConfig(raw: unknown, fallbackName: string): { config: Garme
       ...(lic ? { license: lic } : {}),
       ...(r.useBaseColorMap === false ? { useBaseColorMap: false } : {}),
       ...(isPreset(r.fabric) ? { fabric: r.fabric } : {}),
+      ...(r.printMode === 'atlas' || r.printMode === 'projection' ? { printMode: r.printMode } : {}),
     },
     errors,
   };

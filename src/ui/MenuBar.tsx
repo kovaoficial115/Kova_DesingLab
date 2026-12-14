@@ -56,7 +56,7 @@ const menus: { label: string; items: Item[] }[] = [
     { label: 'Neón y brillo', sub: ['fx.add.bloom', 'fx.add.neonGlow', 'fx.add.contourEcho', 'fx.add.lightLines'] },
     '-', 'fx.peek'] },
   {
-    label: 'DTF', items: [{ head: 'Producción' }, 'dtf.preflight', 'dtf.gang', 'dtf.mockup', 'view.studio3d', '-', { head: 'Preparación' }, 'dtf.halftone', 'dtf.bg', 'dtf.refine', 'dtf.underbase', 'dtf.vectorize', '-', { head: 'Color' }, 'dtf.separations', 'dtf.palette', 'edit.color'],
+    label: 'DTF', items: [{ head: 'Producción' }, 'dtf.preflight', 'dtf.gang', 'dtf.mockup', 'view.studio3d', '-', { head: 'Preparación' }, 'dtf.halftone', 'dtf.bg', 'dtf.refine', 'dtf.solidLayer', 'dtf.underbase', 'dtf.vectorize', '-', { head: 'Color' }, 'dtf.separations', 'dtf.palette', 'edit.color'],
   },
   {
     label: 'Redes', items: [{ head: 'Social Design Studio' }, 'social.new', 'social.add', 'social.carousel', 'social.panorama', '-', 'social.adapt', 'social.preview', 'social.batch', 'social.export', '-',

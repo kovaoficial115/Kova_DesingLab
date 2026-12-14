@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadGlb, disposeObject } from './loader';
-import { fabricOf, type GarmentConfig } from './config';
+import { fabricOf, printMethodOf, type GarmentConfig } from './config';
 import { makeFabricMaterial, applyFabric, cmPerUv, defaultFabric, disposeFabricTextures, type FabricMaterial, type FabricSettings } from './fabric';
 import { isPrintable } from './validate';
 import { PrintLayer, printFrame, inkFrame, framePoint, surfacePolylines, freeBasis, freeFrame, type PreparedPrint, type PreparedFree, type PrintResult, type PrintFrame } from './prints';
@@ -289,7 +289,7 @@ export class GarmentViewer {
     this.fabrics = [...converted.values()];
     this.uvCm = cmPerUv(printable);
     this.applyFabric(this.fabric ?? defaultFabric(fabricOf(config)));
-    this.printLayer = new PrintLayer(this.scene, printable, this.renderer);
+    this.printLayer = new PrintLayer(this.scene, printable, this.renderer, { atlas: printMethodOf(config) === 'atlas' });
     this.prints = [];
     this.free = [];
     this.setView('front', false);

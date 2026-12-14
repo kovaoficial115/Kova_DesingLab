@@ -54,3 +54,14 @@ describe('prendas por configuración', () => {
     expect(parseConfig({ fabric: 'seda' }, 'x.glb').errors.length).toBe(1);
   });
 });
+
+describe('printMode', () => {
+  it('por defecto los estampados se proyectan; «atlas» se respeta y lo inválido avisa', async () => {
+    const { parseConfig, printMethodOf } = await import('./config');
+    expect(printMethodOf(parseConfig({ name: 'a' }, 'a.glb').config)).toBe('projection');
+    expect(printMethodOf(parseConfig({ name: 'a', printMode: 'atlas' }, 'a.glb').config)).toBe('atlas');
+    const bad = parseConfig({ name: 'a', printMode: 'x' }, 'a.glb');
+    expect(printMethodOf(bad.config)).toBe('projection');
+    expect(bad.errors.some(e => e.includes('printMode'))).toBe(true);
+  });
+});

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { FlipHorizontal2, FlipVertical2, RotateCw, RotateCcw, Link, Unlink, AlignHorizontalSpaceAround, AlignVerticalSpaceAround, AlertTriangle, Bold, Italic, Underline, Strikethrough } from 'lucide-react';
+import { FlipHorizontal2, FlipVertical2, RotateCw, RotateCcw, Link, Unlink, AlignHorizontalSpaceAround, AlignVerticalSpaceAround, AlertTriangle, Bold, Italic, Underline, Strikethrough, Eraser } from 'lucide-react';
 import { useStore, live, finishLive, get, liveBaseState } from '../../core/store';
 import type { Doc, Layer, Artboard, TextAlign, ShapeProps as ShapeData } from '../../core/types';
 import { NumberField, Select, Check, ColorInput, Seg } from '../components/controls';
@@ -16,6 +16,7 @@ import { adjustRuns } from '../../core/textruns';
 import { runCommand } from '../commands';
 import { TextStyleRow, TextPathProps, VariantProps, BrandAssetProps } from './LinkedProps';
 import { DistressSection } from '../../fx/ui/DistressSection';
+import { solidifySelectedLayers } from '../../core/dtfSolid';
 
 const liveLayer = (id: string, patch: Partial<Layer> | ((l: Layer) => Partial<Layer>)) =>
   live(s => ({ ...s, layers: s.layers.map(l => (l.id === id ? { ...l, ...(typeof patch === 'function' ? patch(l) : patch) } : l)) }));
@@ -110,6 +111,13 @@ function LayerProps({ l, ab, doc }: { l: Layer; ab: Artboard; doc: Doc }) {
       {l.brand && <BrandAssetProps l={l} />}
       <VariantProps l={l} doc={doc} />
       {l.kind !== 'group' && l.kind !== 'adjust' && <DistressSection l={l} />}
+      {l.kind !== 'adjust' && <>
+        <div className="section-title">DTF</div>
+        <button className="btn sm" onClick={() => solidifySelectedLayers()}
+          title="Deja esta capa (con sus efectos y su opacidad) 100 % opaca o 100 % transparente: bordes nítidos y sombras o degradados en trama. Crea una capa nueva encima y oculta la original; se puede deshacer. El modo se elige en DTF › Preparar para impresión">
+          <Eraser size={13} />{multi ? `Quitar semitransparencias de ${doc.state.selectedLayerIds.length} capas` : 'Quitar semitransparencias de esta capa'}
+        </button>
+      </>}
       {l.mask && (
         <>
           <div className="section-title">Máscara de capa</div>

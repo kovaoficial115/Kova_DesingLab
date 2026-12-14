@@ -23,6 +23,7 @@ import { clipText, type LayerClip } from '../core/clipboard';
 import { editableLoss, mergeWarningText } from '../core/layerOps';
 import { childrenOf } from '../core/doc';
 import { toggleFullscreen, enterPresentation } from './viewModes';
+import { solidifySelectedLayers } from '../core/dtfSolid';
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -293,6 +294,7 @@ export const commands: Record<string, Command> = {
   'dtf.halftone': { label: 'Semitonos (halftone)…', keys: 'mod+shift+h', run: () => openDialog('halftone'), enabled: hasLayer },
   'dtf.bg': { label: 'Eliminar fondo…', keys: 'mod+shift+b', run: () => openDialog('bg-remove'), enabled: hasLayer },
   'dtf.refine': { label: 'Refinar bordes / limpiar alfa…', run: () => openDialog('bg-remove', { tab: 'refine' }), enabled: hasLayer },
+  'dtf.solidLayer': { label: 'Quitar semitransparencias de la capa', run: () => { solidifySelectedLayers(); }, enabled: hasLayer },
   'dtf.vectorize': { label: 'Vectorizar…', keys: 'mod+shift+v', run: () => openDialog('vectorize'), enabled: hasLayer },
   'dtf.underbase': { label: 'Base blanca / knockout de prenda…', run: () => openDialog('underbase'), enabled: hasDoc },
   'dtf.separations': { label: 'Separación de canales CMYK…', run: () => openDialog('separations'), enabled: hasDoc },

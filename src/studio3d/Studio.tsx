@@ -22,7 +22,7 @@ import { UndoStack } from './history';
 import { QUALITY_LABELS, QUALITY_HINTS, isQuality, type QualityMode } from './quality';
 import { inkBox, type PreparedPrint, type PreparedFree, type PrintResult } from './prints';
 import { FABRICS, FINISHES, SWATCHES, defaultFabric, isPreset, isFinish, type FabricSettings, type FabricPreset, type FabricFinish } from './fabric';
-import { fabricOf } from './config';
+import { fabricOf, printMethodOf } from './config';
 import { platform } from '../platform';
 
 // preferencias del estudio (solo interfaz): LocalStorage
@@ -723,6 +723,14 @@ export function Studio() {
                 {lic && <div className="tiny muted">{lic.name}{lic.author ? ` · ${lic.author}` : ''}</div>}
                 {lic?.source && <a className="tiny" href={lic.source} target="_blank" rel="noreferrer noopener" style={{ color: 'var(--accent-hover)' }}>Fuente del modelo <ExternalLink size={10} /></a>}
                 {lic && !lic.redistributable && <div className="tiny" style={{ color: 'var(--warn)' }}>Licencia sin redistribución: no se publica con la app.</div>}
+                <Check checked={printMethodOf(current.config) === 'atlas'} title="Activado: los estampados se pintan en el atlas UV y siguen el relieve del tejido, pero moverlos es más lento. Desactivado (recomendado): se proyectan sobre la tela, fluidos en cualquier equipo"
+                  label="Estampar sobre el atlas UV (más lento)" onChange={async v => {
+                    try {
+                      const g = await updateGarmentConfig(current, { printMode: v ? 'atlas' : 'projection' });
+                      await refresh();
+                      select(g, !!doc?.garment3d);
+                    } catch (e: any) { toast(e.message, 'error'); }
+                  }} />
                 <Check checked={current.config.useBaseColorMap !== false} title="Desactívala si el modelo trae una cuadrícula de prueba UV en lugar de su color"
                   label="Textura de color del modelo" onChange={async v => {
                     try {
@@ -814,7 +822,7 @@ export function Studio() {
                                 <button className="icon-btn sm" title="Quitar (Supr)" aria-label="Quitar estampado" onClick={() => { updateFree(fp.id, null); setSelFree(null); }}><Trash2 size={13} /></button>
                               </div>
                               <div className="tiny muted">Impreso {(inkW * fp.scale).toFixed(1)} × {(inkH * fp.scale).toFixed(1)} cm · flechas: mover 0,5 cm (Mayús: 5 cm)</div>
-                              {r?.mode === 'decal' && <div className="tiny muted">{r.reason} Se proyecta como calcomanía.</div>}
+                              {r?.mode === 'decal' && r.reason && <div className="tiny muted">{r.reason} Se proyecta como calcomanía.</div>}
                               {r?.mode === 'none' && !fp.hidden && <div className="tiny" style={{ color: 'var(--warn)' }}>{r.reason}</div>}
                             </div>
                           )}
@@ -919,7 +927,7 @@ export function Studio() {
                               Impreso {m.width.toFixed(1)} × {m.height.toFixed(1)} cm · área de la zona {def.sizeCm[0]} × {def.sizeCm[1]} cm
                             </div>
                             {r?.overflow && !p.hidden && <div className="tiny" style={{ color: 'var(--warn)' }}>Se sale del área de impresión de la zona.</div>}
-                            {r?.mode === 'decal' && <div className="tiny muted">{r.reason} Se proyecta como calcomanía.</div>}
+                            {r?.mode === 'decal' && r.reason && <div className="tiny muted">{r.reason} Se proyecta como calcomanía.</div>}
                             {r?.mode === 'none' && !p.hidden && <div className="tiny" style={{ color: 'var(--warn)' }}>{r.reason}</div>}
                           </>}
                         </div>

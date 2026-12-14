@@ -13,7 +13,7 @@ import { pngSetDpi, encodeTiff } from '../../io/binary';
 import { ppiStatus } from '../panels/PropertiesPanel';
 import * as A from '../../core/actions';
 import type { Artboard } from '../../core/types';
-import { removeSemiTransparency, semiStats, type SolidMode } from '../../core/dtfSolid';
+import { removeSemiTransparency, semiStats, solidPrefs, setSolidPrefs, solidifySelectedLayers, type SolidMode } from '../../core/dtfSolid';
 
 async function composite(ab: Artboard, maxSide?: number) {
   const s = docState()!;
@@ -207,8 +207,11 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
   const [checks, setChecks] = useState<CheckItem[] | null>(null);
   const [thumb, setThumb] = useState<HTMLCanvasElement | null>(null);
   const [minPpi, setMinPpi] = useState(200);
-  const [solidMode, setSolidMode] = useState<SolidMode>('smart');
-  const [lpi, setLpi] = useState(35);
+  const [solidMode, setSolidMode] = useState<SolidMode>(() => solidPrefs().mode);
+  const [lpi, setLpi] = useState(() => solidPrefs().lpi);
+  useEffect(() => setSolidPrefs({ mode: solidMode, lpi }), [solidMode, lpi]);
+  const selCount = doc.state.selectedLayerIds.length;
+  const selName = selCount === 1 ? doc.state.layers.find(x => x.id === doc.state.selectedLayerIds[0])?.name : null;
   const [semiPct, setSemiPct] = useState<number | null>(null);
   /** quita todas las semitransparencias de la mesa (sobre el compuesto) y vuelve a comprobar */
   const solidify = () => withBusy('Quitando semitransparencias…', async () => {
@@ -290,8 +293,12 @@ export function PreflightDialog({ onClose }: { onClose: () => void }) {
           <div className="tiny muted">{solidMode === 'smart'
             ? 'Los bordes suavizados se cortan limpios (la forma no cambia) y las zonas amplias semitransparentes se convierten en puntos sólidos con la misma intensidad, en vez de desaparecer.'
             : 'Corte simple: ideal para arte con bordes nítidos. Las sombras suaves por debajo del 50 % desaparecen.'}
-            {' '}Se crea una capa nueva; las originales quedan ocultas y se puede deshacer.</div>
+            {' '}Se crea una capa nueva; las originales quedan ocultas y se puede deshacer. También está en Propiedades › DTF de cada capa.</div>
           <button className="btn sm" disabled={!semiPct} onClick={async () => { await solidify(); setTimeout(run, 350); }}><Eraser size={13} />Quitar todas las semitransparencias</button>
+          <button className="btn sm" disabled={!selCount} title={selCount ? 'Solo a lo seleccionado; el resto de la mesa no cambia' : 'Selecciona una capa en el panel de capas'}
+            onClick={async () => { await solidifySelectedLayers({ mode: solidMode, lpi }); setTimeout(run, 350); }}>
+            <Eraser size={13} />{selCount ? (selName ? `Solo a «${selName.length > 22 ? selName.slice(0, 21) + '…' : selName}»` : `Solo a las ${selCount} capas seleccionadas`) : 'Solo a una capa (selecciónala)'}
+          </button>
         </div>
         <div className="col" style={{ overflowY: 'auto', gap: 6 }}>
           {!checks && <div className="row"><div className="spinner" />Analizando…</div>}

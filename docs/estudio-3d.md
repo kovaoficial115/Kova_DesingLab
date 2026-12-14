@@ -97,6 +97,7 @@ Archivo opcional junto al `.glb` (impórtalos juntos). Corrige lo que el modelo 
 | `unitScale` | número > 0 | Metros por unidad del modelo (`0.01` si viene en centímetros) |
 | `fabric` | `cotton` · `fleece` · `polyester` | Tela por defecto (si falta, la de su categoría) |
 | `useBaseColorMap` | booleano | `false` ignora la textura de color del modelo (p. ej. una cuadrícula de prueba UV) |
+| `printMode` | `projection` \| `atlas` | cómo se aplican los estampados (por defecto `projection`, fluido); `atlas` los pinta en el atlas UV |
 | `printableMeshes` | lista de nombres | Mallas que forman la prenda; vacía = todas menos los accesorios |
 | `accessoryMeshes` | lista de nombres | Se muestran, pero no reciben estampado |
 | `zones` | objeto | Sustituye las zonas de la categoría (ver abajo) |
@@ -125,8 +126,9 @@ Zonas por defecto (cm):
 
 ## Cómo se estampa
 
-- **Atlas UV.** Si el área cae en una sola isla UV sin costuras, el arte se pinta en una capa del atlas de la tela (2048 px; 4096 px solo durante renders de 2048 px o más). Sigue los pliegues de la malla.
-- **Proyección (calcomanía).** Si cruza una costura UV o el área es tan pequeña que en el atlas se vería pixelada, se proyecta como calcomanía desde la vista de la zona. La tarjeta de la zona indica qué modo se usa y por qué.
+- **Proyección (calcomanía), por defecto.** El arte se proyecta sobre la tela desde su dirección y se adapta a la superficie. Es fluido al moverlo en cualquier equipo: solo se recalculan los triángulos bajo el estampado.
+- **Atlas UV (opcional).** Con «Estampar sobre el atlas UV» (tarjeta Prenda) o `"printMode": "atlas"`, si el área cae en una sola isla UV sin costuras el arte se pinta en una capa del atlas de la tela (2048 px; 4096 px solo durante renders de 2048 px o más) y sigue el relieve del tejido; si cruza una costura o se vería pixelado, se proyecta. Moverlo es más lento porque el atlas se vuelve a subir a la GPU en cada fotograma. Las zonas con rectángulo `uv` fijo usan siempre el atlas.
+- La tarjeta de cada estampado indica qué modo se usa y, si no es el elegido, por qué.
 - Solo cuenta la parte con tinta del arte: los márgenes transparentes de la mesa no se estampan ni cuentan como «se sale de la zona».
 
 ## Renders

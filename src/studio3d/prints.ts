@@ -252,7 +252,11 @@ export class PrintLayer {
   readonly top: number = 0;
   readonly meshes: THREE.Mesh[];
 
-  constructor(private scene: THREE.Object3D, meshes: THREE.Mesh[], private renderer: THREE.WebGLRenderer) {
+  /** false: los estampados se proyectan siempre como calcomanía (salvo zonas con rectángulo UV fijo) */
+  readonly useAtlas: boolean;
+
+  constructor(private scene: THREE.Object3D, meshes: THREE.Mesh[], private renderer: THREE.WebGLRenderer, o: { atlas?: boolean } = {}) {
+    this.useAtlas = o.atlas !== false;
     this.meshes = meshes;
     const box = new THREE.Box3();
     meshes.forEach(m => box.expandByObject(m));
@@ -339,6 +343,13 @@ export class PrintLayer {
       return { ...base, mode: 'uv', mat, uvs };
     }
     const samples = sampleFrame(proj, f);
+    if (!this.useAtlas) {
+      // proyección elegida para la prenda: sin pasar por el atlas (no hay que repintar ni subir una
+      // textura de 2048 px a la GPU en cada fotograma del arrastre)
+      const decals = this.decal(it, samples, reuse);
+      const tex = decals.length ? ((decals[0].material as THREE.MeshStandardMaterial).map ?? undefined) : undefined;
+      return { ...base, mode: decals.length ? 'decal' : 'none', ...(decals.length ? {} : { reason: 'El estampado no cae sobre la prenda.' }), mat: null, uvs: [], decals, ...(tex ? { tex, texKey: texKey(it) } : {}) };
+    }
     const c = classify(samples, f);
     const mat = c.ok ? this.material(samples[0]!) : null;
     // la capa de estampados se repite en todas las casillas: una casilla desplazada equivale a 0..1
